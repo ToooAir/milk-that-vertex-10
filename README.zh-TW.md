@@ -17,7 +17,7 @@
 ```text
 [任意 Coding Agent]                [Cloud Run (Always Free)]               [Vertex AI Global]
 Cline / Roo / Aider  ──(固定 API Key)──>  FastAPI 輕量代理  ──(IAM Metadata 自動換 Token)──>  DeepSeek V4.1 Flash
-Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 3.8 / 3.0 / 3.1
+Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 3.8 / 3.1 Pro
 ```
 
 **核心特色**：
@@ -74,22 +74,45 @@ gcloud auth login
 ```bash
 ./deploy.sh --help
 # -p, --project ID        指定 GCP Project ID（未填則自動抓取 gcloud 當前專案或互動詢問）
-# -r, --region REGION     指定 Cloud Run 區域（預設 us-central1，最省錢 100% Free Tier）
-# -l, --location LOC      指定 Vertex AI 端點（預設 global 容量最大最齊全，通常無需修改）
-# -a, --aliases STR       自訂模型別名對應字串（未指定時重跑腳本會自動保留雲端既有別名）
-#     --clear-aliases     清空自訂別名，恢復為內建預設清單
-#     --strict-models     開啟模型白名單模式（僅放行 MODEL_ALIASES 內的模型，防盜刷高價模型）
-#     --update-env-only   秒級更新環境變數與模型別名（免重編 Docker、零 Cloud Build 消耗）
-#     --rotate-key        3 秒換發新 API Key 並自動銷毀舊版本（免重編 Docker、保護 6 版免費上限）
+#     --set-model K=V     3 秒新增或修改單一模型別名（免重編 Docker，自動保留其他別名）
+#     --remove-model K    3 秒移除單一自訂模型別名
+#     --list-models       列出目前雲端正在生效的所有模型別名對應表
+# -a, --aliases STR       一次設定整組自訂別名字串
+#     --clear-aliases     清空所有自訂別名，恢復為內建預設清單
+#     --strict-models     開啟模型白名單模式（僅放行別名表內的模型，防盜刷高價模型）
+#     --rotate-key        3 秒換發新 API Key 並自動銷毀舊版本（保護 6 版免費上限）
 #     --show-key          從 Secret Manager 讀取並印出目前的固定 API Key
 #     --teardown          一鍵完整退場（清除 Cloud Run、Secret、映像檔、SA 與專屬清理規則）
 ```
 
 ---
 
-## 透過環境變數自訂模型別名（免改 Code、免重建映像檔）
+## 如何手動更換／新增其他模型（免改 Code、免重建映像檔）
 
-`main.py` 原生支援透過 `MODEL_ALIASES`（或 `EXTRA_MODEL_ALIASES`）環境變數動態新增或覆寫短名稱，再也不需要為了加一個新模型去改程式碼重推 Docker！
+模型汰換速度極快，當未來有新模型上架（或舊預覽版下架）時，**完全不需要改 `main.py` 重包 Docker**，照下面兩步就能隨時換模型：
+
+### 第一步：到 Model Garden 查出完整的 `publisher/模型ID`
+1. 打開 [**GCP Console → Vertex AI → Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden)。
+2. 點進你想用的模型卡片（若是首次使用 DeepSeek、Qwen、Llama 等第三方 MaaS 模型，記得先按一次 **Enable** 同意條款）。
+3. 複製頁面上的完整 `publisher/model-id`（例如 `deepseek-ai/deepseek-r1-0528-maas` 或 `qwen/qwen3-coder-480b-a35b-instruct-maas`）。
+
+### 第二步：任選以下兩種方式切換（立即生效）
+
+- **方法一：零指令直填（最懶人）**
+  在預設模式（未開 `--strict-models`）下，代理會 100% 透明轉發模型名稱——你只要**直接在 Coding Agent 的 Model ID 欄位貼上完整的 `publisher/model-id`**（例如直接填 `qwen/qwen3-coder-480b-a35b-instruct-maas`），不用跑任何腳本就能馬上開聊！
+
+- **方法二：一行指令設定好記短別名（3 秒熱更新、支援 Agent 下拉選單）**
+  如果想取個好記的短名稱（或當原廠推出新版號時，想直接把舊別名指向新版號），一行指令 3 秒搞定，完全不消耗 Cloud Build 時間：
+  ```bash
+  # 新增單一別名（或直接覆寫內建別名指向未來新版號！）
+  ./deploy.sh --project 你的_GCP_PROJECT_ID --set-model coder=qwen/qwen3-coder-480b-a35b-instruct-maas
+
+  # 查看目前雲端生效中的所有模型與別名
+  ./deploy.sh --project 你的_GCP_PROJECT_ID --list-models
+
+  # 日後不想用了，隨時移除單一自訂別名
+  ./deploy.sh --project 你的_GCP_PROJECT_ID --remove-model coder
+  ```
 
 ### 內建預設別名
 
@@ -97,35 +120,11 @@ gcloud auth login
 | :--- | :--- |
 | `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` |
-| `gemini-3-flash` | `google/gemini-3-flash-preview` |
 | `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
 
-*(提示：預設可直接填入任意完整的 `publisher/model-id` 原樣透傳；若金鑰會存放在 Cursor 等雲端同步工具，可加 `--strict-models` 或設 `STRICT_MODELS=true` 限制只能呼叫別名表內的模型！)*
+### 進階批次設定（`MODEL_ALIASES` 環境變數）
 
-### 自訂別名語法支援
-
-支援以下兩種格式（自動識別）：
-1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model`**：
-   ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-3.8-flash;pro=google/gemini-3.1-pro-preview
-   ```
-2. **JSON 物件格式**：
-   ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-3.8-flash"}
-   ```
-
-若希望停用內建的 4 個預設別名、只保留你自己定義的清單，可額外設定 `DISABLE_DEFAULT_ALIASES=true`。
-
-### 3 秒無痛熱更新別名（不跑 Cloud Build！）
-
-部署完成後，隨時想增減模型別名只要一行指令：
-
-```bash
-./deploy.sh \
-  --project 你的_GCP_PROJECT_ID \
-  --update-env-only \
-  --aliases "ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;flash=google/gemini-3.8-flash;pro=google/gemini-3.1-pro-preview"
-```
+若想一次整批寫入多組別名，也可使用 `-a` 或 `.env` 裡的 `MODEL_ALIASES`，自動識別分號/逗號格式（`"ds=deepseek-ai/...;fast=google/..."`）與 JSON 格式（`'{"ds":"deepseek-ai/..."}'`）。若希望停用內建預設別名只顯示自訂清單，可設 `DISABLE_DEFAULT_ALIASES=true`；想一鍵還原預設則執行 `./deploy.sh --clear-aliases --update-env-only`。
 
 ---
 

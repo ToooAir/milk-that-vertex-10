@@ -107,6 +107,9 @@ ROTATE_KEY=false
 FORCE_REBUILD=false
 UPDATE_ENV_ONLY=false
 CLEAR_ALIASES=false
+LIST_MODELS=false
+SET_MODELS_RAW=""
+REMOVE_MODELS_RAW=""
 ALLOW_ORG_BYPASS=false
 TEARDOWN=false
 AUTO_YES=false
@@ -121,15 +124,18 @@ Options:
   -r, --region REGION       Cloud Run region (default: us-central1 for 100% Free Tier)
   -l, --location LOC        Vertex AI endpoint location (default: global — recommended)
   -s, --service NAME        Cloud Run service name (default: vertex-openai-proxy)
-  -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;fast=google/..."
-      --clear-aliases       Clear custom MODEL_ALIASES and revert to built-in defaults
-      --strict-models       Allow ONLY models listed in MODEL_ALIASES (blocks arbitrary models)
+      --set-model K=V       Add/update a model alias in 3s, e.g. --set-model r1=deepseek-ai/deepseek-r1-0528-maas
+      --remove-model ALIAS  Remove a custom model alias in 3s, e.g. --remove-model r1
+      --list-models         List all currently active model aliases on Cloud Run
+  -a, --aliases STR         Replace full custom alias string, e.g. "ds=deepseek-ai/...;fast=google/..."
+      --clear-aliases       Clear all custom aliases and revert to built-in defaults
+      --strict-models       Allow ONLY models listed in aliases (blocks arbitrary models)
       --no-strict-models    Allow any valid Vertex publisher/model ID (default)
       --read-timeout SEC    Max idle seconds between upstream chunks / thinking TTFB (default: 600)
       --timeout SEC         Cloud Run max total request wall-clock seconds, up to 3600 (default: 1800)
       --update-env-only     Fast-update specified env vars without rebuilding image (preserves others)
       --rotate-key          Generate a new API key (fast 3s update if deployed; destroys old versions)
-      --rebuild             Force full Docker rebuild when combined with --rotate-key
+      --rebuild             Force full Docker rebuild when combined with --set-model / --rotate-key
       --allow-org-bypass    Permit '--no-invoker-iam-check' if Org Policy blocks 'allUsers'
       --show-key            Read and print existing API key from Secret Manager
       --teardown            Delete all proxy resources (Cloud Run, Secret, Image, SAs, AR rules)
@@ -152,6 +158,22 @@ while [[ $# -gt 0 ]]; do
     -r|--region)          require_arg "$@"; REGION="$2"; shift 2 ;;
     -l|--location)        require_arg "$@"; GCP_LOCATION="$2"; LOCATION_EXPLICIT=true; shift 2 ;;
     -s|--service)         require_arg "$@"; SERVICE_NAME="$2"; shift 2 ;;
+    --set-model)
+      require_arg "$@"
+      if [[ "$2" != *=* || -z "${2%%=*}" || -z "${2#*=}" ]]; then
+        err "'--set-model' expects ALIAS=PUBLISHER/MODEL (got '$2')."
+        exit 1
+      fi
+      [[ "${2#*=}" != */* ]] && warn "Model '${2#*=}' has no 'publisher/' prefix (Vertex AI usually expects e.g. 'google/...' or 'deepseek-ai/...')."
+      SET_MODELS_RAW="${SET_MODELS_RAW}${SET_MODELS_RAW:+$'\n'}$2"
+      shift 2
+      ;;
+    --remove-model)
+      require_arg "$@"
+      REMOVE_MODELS_RAW="${REMOVE_MODELS_RAW}${REMOVE_MODELS_RAW:+$'\n'}$2"
+      shift 2
+      ;;
+    --list-models)        LIST_MODELS=true; shift ;;
     -a|--aliases)         require_arg "$@"; MODEL_ALIASES="$2"; ALIASES_EXPLICIT=true; shift 2 ;;
     --clear-aliases)      MODEL_ALIASES=""; ALIASES_EXPLICIT=true; CLEAR_ALIASES=true; shift ;;
     --strict-models)      STRICT_MODELS="true"; STRICT_MODELS_EXPLICIT=true; shift ;;
@@ -455,6 +477,57 @@ if [[ "${TEARDOWN}" == "true" ]]; then
   exit 0
 fi
 
+# Optional Shortcut A2: --list-models (inspects active model aliases on Cloud Run)
+if [[ "${LIST_MODELS}" == "true" ]]; then
+  SVC_JSON="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json 2>/dev/null || true)"
+  if [[ -z "${SVC_JSON}" ]]; then
+    err "Service '${SERVICE_NAME}' is not deployed yet in '${PROJECT_ID}' (${REGION})."
+    exit 1
+  fi
+  printf '%s' "${SVC_JSON}" | python3 -c '
+import json, re, sys
+
+defaults = {
+    "deepseek-v4.1-flash": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    "gemini-3.8-flash": "google/gemini-3.8-flash",
+    "gemini-3.1-pro": "google/gemini-3.1-pro-preview",
+}
+data = json.load(sys.stdin)
+url = data.get("status", {}).get("url", "")
+envs = {
+    i["name"]: str(i["value"])
+    for i in data.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [{}])[0].get("env", [])
+    if "name" in i and "value" in i
+}
+disable_def = envs.get("DISABLE_DEFAULT_ALIASES", "").strip().lower() in {"1", "true", "yes"}
+strict = envs.get("STRICT_MODELS", "").strip().lower() in {"1", "true", "yes"}
+
+def parse_raw(raw: str):
+    raw = raw.strip()
+    if not raw: return {}
+    if raw.startswith("{"): return {str(k).strip(): str(v).strip() for k, v in json.loads(raw).items()}
+    out = {}
+    for part in re.split(r"[;,\n]+", raw):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() and v.strip(): out[k.strip()] = v.strip()
+    return out
+
+merged = {} if disable_def else dict(defaults)
+custom = parse_raw(envs.get("MODEL_ALIASES", ""))
+merged.update(custom)
+
+mode_str = "ON (only listed models allowed)" if strict else "OFF (any publisher/model ID allowed)"
+print(f"Service URL    : {url}/v1")
+print(f"Strict Mode    : {mode_str}")
+print(f"Active Aliases : ({len(merged)} total)")
+for k, v in merged.items():
+    tag = "[custom]" if k in custom else "[default]"
+    print(f"  {k:<24} -> {v}  {tag}")
+'
+  exit 0
+fi
+
 # Check if Cloud Run service already exists & build merged runtime configuration
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vertex-proxy.XXXXXX")"
 TMP_ENV_FILE="${TMP_DIR}/env.yaml"
@@ -489,6 +562,8 @@ SUMMARY_INFO="$(
   DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES}" \
   STRICT_MODELS="${STRICT_MODELS}" \
   MODEL_ALIASES="${MODEL_ALIASES}" \
+  SET_MODELS_RAW="${SET_MODELS_RAW}" \
+  REMOVE_MODELS_RAW="${REMOVE_MODELS_RAW}" \
   LOCATION_EXPLICIT="${LOCATION_EXPLICIT}" \
   ALIASES_EXPLICIT="${ALIASES_EXPLICIT}" \
   READ_TIMEOUT_EXPLICIT="${READ_TIMEOUT_EXPLICIT}" \
@@ -497,10 +572,26 @@ SUMMARY_INFO="$(
   CLEAR_ALIASES="${CLEAR_ALIASES}" \
   SERVICE_EXISTS="${SERVICE_EXISTS}" \
   python3 - "${TMP_EXISTING_JSON}" "${TMP_ENV_FILE}" <<'PYEOF'
-import json, os, sys
+import json, os, re, sys
 
 existing_path, out_path = sys.argv[1], sys.argv[2]
 env_map: dict[str, str] = {}
+
+def parse_aliases(raw: str) -> dict[str, str]:
+    raw = raw.strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        parsed = json.loads(raw)
+        return {str(k).strip(): str(v).strip() for k, v in parsed.items() if str(k).strip() and str(v).strip()}
+    out: dict[str, str] = {}
+    for item in re.split(r"[;,\n]+", raw):
+        item = item.strip()
+        if "=" in item:
+            k, v = item.split("=", 1)
+            if k.strip() and v.strip():
+                out[k.strip()] = v.strip()
+    return out
 
 if os.environ.get("SERVICE_EXISTS") == "true":
     try:
@@ -540,6 +631,23 @@ elif os.environ["ALIASES_EXPLICIT"] == "true":
     else:
         env_map.pop("MODEL_ALIASES", None)
 
+# Apply incremental --set-model / --remove-model updates on top of current custom aliases!
+set_raw = os.environ.get("SET_MODELS_RAW", "").strip()
+rem_raw = os.environ.get("REMOVE_MODELS_RAW", "").strip()
+if set_raw or rem_raw:
+    alias_dict = parse_aliases(env_map.get("MODEL_ALIASES", ""))
+    for line in set_raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            if k.strip() and v.strip():
+                alias_dict[k.strip()] = v.strip()
+    for line in rem_raw.splitlines():
+        alias_dict.pop(line.strip(), None)
+    if alias_dict:
+        env_map["MODEL_ALIASES"] = ";".join(f"{k}={v}" for k, v in alias_dict.items())
+    else:
+        env_map.pop("MODEL_ALIASES", None)
+
 with open(out_path, "w", encoding="utf-8") as f:
     for k, v in env_map.items():
         f.write(f"{k}: {json.dumps(str(v))}\n")
@@ -571,6 +679,11 @@ case "${REGION}" in
     warn "Cloud Run compute is still free if Tier 1, but 'run-sources-*' bucket & egress may deduct a few cents from your \$10 credit."
     ;;
 esac
+
+# Auto-enable fast env update when --set-model / --remove-model is used on an already-deployed service!
+if [[ ( -n "${SET_MODELS_RAW}" || -n "${REMOVE_MODELS_RAW}" ) && "${SERVICE_EXISTS}" == "true" && "${FORCE_REBUILD}" == "false" ]]; then
+  UPDATE_ENV_ONLY=true
+fi
 
 # Determine execution mode
 FAST_KEY_ROTATE_ONLY=false
@@ -999,7 +1112,7 @@ if [[ -n "${GENERATED_KEY}" ]]; then
 else
   echo -e "  ${BOLD}API Key  :${NC} (existing secret reused — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
 fi
-echo -e "  ${BOLD}Model ID :${NC} deepseek-v4.1-flash   (or gemini-3.8-flash / gemini-3-flash / gemini-3.1-pro)"
+echo -e "  ${BOLD}Model ID :${NC} deepseek-v4.1-flash   (or gemini-3.8-flash / gemini-3.1-pro)"
 echo ""
 echo "Quick test command:"
 echo "  curl -N \"${SERVICE_URL}/v1/chat/completions\" \\"
@@ -1008,9 +1121,10 @@ echo "    -H \"Content-Type: application/json\" \\"
 echo "    -d '{\"model\":\"gemini-3.8-flash\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Say hi in one sentence\"}]}'"
 echo ""
 echo "Useful day-2 commands (zero Docker rebuild):"
-echo "  Update aliases : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --update-env-only --aliases \"fast=google/gemini-3.8-flash\""
-echo "  Rotate API key : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --rotate-key"
-echo "  Full teardown  : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --teardown"
+echo "  Add/switch model : ./deploy.sh --project ${PROJECT_ID} --set-model r1=deepseek-ai/deepseek-r1-0528-maas"
+echo "  List models      : ./deploy.sh --project ${PROJECT_ID} --list-models"
+echo "  Rotate API key   : ./deploy.sh --project ${PROJECT_ID} --rotate-key"
+echo "  Full teardown    : ./deploy.sh --project ${PROJECT_ID} --teardown"
 echo ""
 warn "Billing Reminder: Google may change credit/SKU rules anytime — manually set Budgets & Alerts in GCP Billing (e.g. \$1 / \$5 / \$10)!"
 echo ""

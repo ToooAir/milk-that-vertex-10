@@ -22,7 +22,7 @@ Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoin
 ```text
 [Any Coding Agent]                 [Cloud Run (Always Free)]              [Vertex AI Global]
 Cline / Roo / Aider  ──(Static Key)──> FastAPI Micro-Proxy ──(IAM Metadata)──> DeepSeek V4.1 Flash
-Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 3.8 / 3.0 / 3.1
+Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 3.8 / 3.1 Pro
 ```
 
 ---
@@ -69,19 +69,43 @@ gcloud auth login
 
 Common day-2 operations:
 ```bash
-./deploy.sh --show-key             # Print current API key from Secret Manager
-./deploy.sh --rotate-key           # Fast 3s key rotation (zero rebuild; auto-destroys old versions)
-./deploy.sh --update-env-only -a "ds=deepseek-ai/..."  # Fast 3s alias update
-./deploy.sh --strict-models --update-env-only          # Allow ONLY models in MODEL_ALIASES
-./deploy.sh --clear-aliases --update-env-only          # Reset aliases back to built-in defaults
-./deploy.sh --teardown             # Cleanly delete Cloud Run, Secret, Image, SAs & AR rules
+./deploy.sh --show-key                                             # Print current API key from Secret Manager
+./deploy.sh --list-models                                          # List all active model aliases on Cloud Run
+./deploy.sh --set-model r1=deepseek-ai/deepseek-r1-0528-maas       # Add/update one model alias in 3s (zero rebuild)
+./deploy.sh --remove-model r1                                      # Remove a custom model alias in 3s
+./deploy.sh --rotate-key                                           # Fast 3s key rotation (auto-destroys old versions)
+./deploy.sh --strict-models --update-env-only                      # Allow ONLY models in MODEL_ALIASES
+./deploy.sh --teardown                                             # Cleanly delete Cloud Run, Secret, Image, SAs & AR rules
 ```
 
 ---
 
-## Customizing Model Aliases via Environment Variables
+## How to Switch or Add Any Vertex AI Model
 
-You never need to edit `main.py` or rebuild the Docker image just to add or rename models!
+When Google or partner publishers release new models (or retire old snapshots), you **never** need to edit `main.py` or rebuild the Docker image.
+
+### Step 1: Find the Exact `publisher/model-id` in Model Garden
+1. Open [**GCP Console → Vertex AI → Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden).
+2. Click the model card you want to use (for partner MaaS models like DeepSeek / Qwen / Llama, click **Enable** once to accept terms).
+3. Copy its `publisher/model-id` from the Model ID header or OpenAI SDK snippet (e.g., `deepseek-ai/deepseek-r1-0528-maas` or `qwen/qwen3-coder-480b-a35b-instruct-maas`).
+
+### Step 2: Use It Immediately (2 Ways)
+
+- **Method A — Zero Config (Paste Direct ID in Your Agent)**:
+  By default (`STRICT_MODELS=false`), the proxy forwards any model string transparently. Just paste the full `publisher/model-id` (e.g., `qwen/qwen3-coder-480b-a35b-instruct-maas`) straight into your Coding Agent's **Model ID** field and start coding immediately!
+
+- **Method B — Register or Update a Short Alias in 3 Seconds (`--set-model`)**:
+  Want a short name (or want the model to appear in GUI dropdowns via `GET /v1/models`)? Run:
+  ```bash
+  # Add a new short alias (or override a built-in default when a newer version ships!)
+  ./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model coder=qwen/qwen3-coder-480b-a35b-instruct-maas
+
+  # Inspect all active aliases on Cloud Run
+  ./deploy.sh --project YOUR_GCP_PROJECT_ID --list-models
+
+  # Remove a custom alias anytime
+  ./deploy.sh --project YOUR_GCP_PROJECT_ID --remove-model coder
+  ```
 
 ### Built-in Default Aliases
 
@@ -89,33 +113,11 @@ You never need to edit `main.py` or rebuild the Docker image just to add or rena
 | :--- | :--- |
 | `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` |
-| `gemini-3-flash` | `google/gemini-3-flash-preview` |
 | `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
 
-*(By default you can also pass any full `publisher/model-id` directly from your Coding Agent; pass `--strict-models` or `STRICT_MODELS=true` if you want to restrict callers strictly to `MODEL_ALIASES`.)*
+### Bulk Configuration via `MODEL_ALIASES` (Advanced)
 
-### Adding or Overriding Aliases (`MODEL_ALIASES`)
-
-`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats:
-1. **Semicolon / comma / newline separated `alias=publisher/model` pairs** *(semicolons recommended)*:
-   ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-3.8-flash;pro=google/gemini-3.1-pro-preview
-   ```
-2. **JSON object**:
-   ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-3.8-flash"}
-   ```
-
-Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases.
-
-### Instant Alias Update (Zero Rebuild, Zero Cloud Build Minutes!)
-
-```bash
-./deploy.sh \
-  --project YOUR_GCP_PROJECT_ID \
-  --update-env-only \
-  --aliases "ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;flash=google/gemini-3.8-flash"
-```
+You can also pass multiple aliases at once via `-a` / `MODEL_ALIASES` in semicolon/comma `alias=publisher/model` format (`"ds=deepseek-ai/...;fast=google/..."`) or JSON (`'{"ds":"deepseek-ai/..."}'`). Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases, or `--clear-aliases --update-env-only` to reset back to built-in defaults.
 
 ---
 

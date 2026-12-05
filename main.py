@@ -56,7 +56,6 @@ else:
 DEFAULT_MODEL_ALIASES: dict[str, str] = {
     "deepseek-v4.1-flash": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
-    "gemini-3-flash": "google/gemini-3-flash-preview",
     "gemini-3.1-pro": "google/gemini-3.1-pro-preview",
 }
 
