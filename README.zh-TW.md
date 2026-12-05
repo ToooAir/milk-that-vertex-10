@@ -17,7 +17,7 @@
 ```text
 [任意 Coding Agent]                [Cloud Run (Always Free)]               [Vertex AI Global]
 Cline / Roo / Aider  ──(固定 API Key)──>  FastAPI 輕量代理  ──(IAM Metadata 自動換 Token)──>  DeepSeek V4.1 Flash
-Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 3.8 / 2.5 / 3.1
+Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 3.8 / 3.0 / 3.1
 ```
 
 **核心特色**：
@@ -97,7 +97,7 @@ gcloud auth login
 | :--- | :--- |
 | `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` |
-| `gemini-2.5-flash` | `google/gemini-2.5-flash` |
+| `gemini-3-flash` | `google/gemini-3-flash-preview` |
 | `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
 
 *(提示：預設可直接填入任意完整的 `publisher/model-id` 原樣透傳；若金鑰會存放在 Cursor 等雲端同步工具，可加 `--strict-models` 或設 `STRICT_MODELS=true` 限制只能呼叫別名表內的模型！)*
@@ -107,11 +107,11 @@ gcloud auth login
 支援以下兩種格式（自動識別）：
 1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model`**：
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;pro=google/gemini-3.1-pro-preview
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-3.8-flash;pro=google/gemini-3.1-pro-preview
    ```
 2. **JSON 物件格式**：
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-3.8-flash"}
    ```
 
 若希望停用內建的 4 個預設別名、只保留你自己定義的清單，可額外設定 `DISABLE_DEFAULT_ALIASES=true`。

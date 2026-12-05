@@ -224,13 +224,25 @@ if [[ -z "${ACTIVE_ACCOUNT}" ]]; then
 fi
 ok "Authenticated as: ${ACTIVE_ACCOUNT}"
 
+# Prevent gcloud from ever hanging on invisible interactive prompts (e.g., "API not enabled, enable now? [y/N]")
+export CLOUDSDK_CORE_DISABLE_PROMPTS=1
+
 # ------------------------------------------------------------------------------
 # 2. Resolve & verify GCP Project ID (process-scoped; never mutates global gcloud config!)
 # ------------------------------------------------------------------------------
 if [[ -z "${PROJECT_ID}" ]]; then
   DETECTED_PROJECT="$(gcloud config get-value project 2>/dev/null || true)"
   [[ "${DETECTED_PROJECT}" == "(unset)" ]] && DETECTED_PROJECT=""
-  PROJECT_ID="${DETECTED_PROJECT:-${DEVSHELL_PROJECT_ID:-}}"
+  CANDIDATE_PROJECT="${DETECTED_PROJECT:-${DEVSHELL_PROJECT_ID:-}}"
+  if [[ -n "${CANDIDATE_PROJECT}" ]]; then
+    if gcloud projects describe "${CANDIDATE_PROJECT}" >/dev/null 2>&1; then
+      PROJECT_ID="${CANDIDATE_PROJECT}"
+    elif [[ -t 0 && "${AUTO_YES}" == "false" ]]; then
+      warn "Default gcloud project '${CANDIDATE_PROJECT}' is not accessible to '${ACTIVE_ACCOUNT}'."
+    else
+      PROJECT_ID="${CANDIDATE_PROJECT}"
+    fi
+  fi
 fi
 
 if [[ -z "${PROJECT_ID}" ]]; then
@@ -433,6 +445,7 @@ if [[ "${TEARDOWN}" == "true" ]]; then
   info "Removing project IAM bindings & Service Accounts..."
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${SA_EMAIL}" --role="roles/aiplatform.user" --condition=None --quiet >/dev/null 2>&1 || true
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${BUILD_SA_EMAIL}" --role="roles/run.builder" --condition=None --quiet >/dev/null 2>&1 || true
+  gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${BUILD_SA_EMAIL}" --role="roles/serviceusage.serviceUsageConsumer" --condition=None --quiet >/dev/null 2>&1 || true
   gcloud iam service-accounts delete "${SA_EMAIL}" --project "${PROJECT_ID}" --quiet 2>/dev/null || true
   gcloud iam service-accounts delete "${BUILD_SA_EMAIL}" --project "${PROJECT_ID}" --quiet 2>/dev/null || true
 
@@ -718,9 +731,12 @@ else
 fi
 
 if [[ "${CREATED_NEW_SA}" == "true" ]]; then
-  info "Waiting 10s for IAM Service Account propagation..."
+  info "Waiting 10s for new Service Account creation to propagate..."
   sleep 10
 fi
+
+# Check whether BUILD_SA already had serviceUsageConsumer before binding, so we know if IAM propagation wait is needed
+HAD_BUILD_SU_ROLE="$(gcloud projects get-iam-policy "${PROJECT_ID}" --flatten="bindings[].members" --filter="bindings.role=roles/serviceusage.serviceUsageConsumer AND bindings.members=serviceAccount:${BUILD_SA_EMAIL}" --format="value(bindings.role)" 2>/dev/null || true)"
 
 info "Binding 'roles/aiplatform.user' to runtime SA (${SA_EMAIL})..."
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
@@ -729,13 +745,23 @@ gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --condition=None \
   --quiet >/dev/null
 
-info "Binding 'roles/run.builder' to build SA (${BUILD_SA_EMAIL})..."
+info "Binding 'roles/run.builder' & 'roles/serviceusage.serviceUsageConsumer' to build SA (${BUILD_SA_EMAIL})..."
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${BUILD_SA_EMAIL}" \
   --role="roles/run.builder" \
   --condition=None \
   --quiet >/dev/null
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${BUILD_SA_EMAIL}" \
+  --role="roles/serviceusage.serviceUsageConsumer" \
+  --condition=None \
+  --quiet >/dev/null
 ok "Runtime & Build Service Account IAM roles configured."
+
+if [[ -z "${HAD_BUILD_SU_ROLE}" ]]; then
+  info "Waiting 20s for new Build SA IAM permissions to propagate to Cloud Build..."
+  sleep 20
+fi
 
 # ------------------------------------------------------------------------------
 # 5. Create or reuse Secret Manager API key (protects 6-version Free Tier cap!)
@@ -973,7 +999,7 @@ if [[ -n "${GENERATED_KEY}" ]]; then
 else
   echo -e "  ${BOLD}API Key  :${NC} (existing secret reused — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
 fi
-echo -e "  ${BOLD}Model ID :${NC} deepseek-v4.1-flash   (or gemini-3.8-flash / gemini-2.5-flash / gemini-3.1-pro)"
+echo -e "  ${BOLD}Model ID :${NC} deepseek-v4.1-flash   (or gemini-3.8-flash / gemini-3-flash / gemini-3.1-pro)"
 echo ""
 echo "Quick test command:"
 echo "  curl -N \"${SERVICE_URL}/v1/chat/completions\" \\"
@@ -982,7 +1008,7 @@ echo "    -H \"Content-Type: application/json\" \\"
 echo "    -d '{\"model\":\"gemini-3.8-flash\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Say hi in one sentence\"}]}'"
 echo ""
 echo "Useful day-2 commands (zero Docker rebuild):"
-echo "  Update aliases : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --update-env-only --aliases \"fast=google/gemini-2.5-flash\""
+echo "  Update aliases : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --update-env-only --aliases \"fast=google/gemini-3.8-flash\""
 echo "  Rotate API key : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --rotate-key"
 echo "  Full teardown  : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --teardown"
 echo ""

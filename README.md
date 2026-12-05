@@ -22,7 +22,7 @@ Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoin
 ```text
 [Any Coding Agent]                 [Cloud Run (Always Free)]              [Vertex AI Global]
 Cline / Roo / Aider  ──(Static Key)──> FastAPI Micro-Proxy ──(IAM Metadata)──> DeepSeek V4.1 Flash
-Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 3.8 / 2.5 / 3.1
+Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 3.8 / 3.0 / 3.1
 ```
 
 ---
@@ -89,7 +89,7 @@ You never need to edit `main.py` or rebuild the Docker image just to add or rena
 | :--- | :--- |
 | `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` |
-| `gemini-2.5-flash` | `google/gemini-2.5-flash` |
+| `gemini-3-flash` | `google/gemini-3-flash-preview` |
 | `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
 
 *(By default you can also pass any full `publisher/model-id` directly from your Coding Agent; pass `--strict-models` or `STRICT_MODELS=true` if you want to restrict callers strictly to `MODEL_ALIASES`.)*
@@ -99,11 +99,11 @@ You never need to edit `main.py` or rebuild the Docker image just to add or rena
 `main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats:
 1. **Semicolon / comma / newline separated `alias=publisher/model` pairs** *(semicolons recommended)*:
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;pro=google/gemini-3.1-pro-preview
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-3.8-flash;pro=google/gemini-3.1-pro-preview
    ```
 2. **JSON object**:
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-3.8-flash"}
    ```
 
 Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases.
