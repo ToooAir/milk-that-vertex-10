@@ -37,7 +37,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 | **Cloud Run 運算** | **18 萬 vCPU-秒**、**36 萬 GiB-秒**、**200 萬次請求**（限 *Request-based* 計費模式） | `deploy.sh` 強制帶入 `--cpu-throttling` ＋ `--min-instances=0` ＋ `256Mi` RAM，且 `Dockerfile` 使用 `exec uvicorn` 確保縮容收到 `SIGTERM` 瞬間退出（不浪費 10 秒關機計費）。 |
 | **網路傳出流量 (Egress)** | 每月 **1 GiB** 免費網際網路傳出（**僅限北美區域發出**，不含中國與澳洲） | 預設部署在 `us-central1`，同時享有 Tier 1 運算費率與北美 1 GiB 免費傳出額度。 |
 | **Cloud Storage 儲存** | 每月 **5 GB** Standard Storage（**僅限美國 `us-central1`、`us-west1`、`us-east1` 三區**） | **隱藏細節**：`gcloud run deploy --source .` 會在同區域自動建一個 `run-sources-*` 原始碼暫存 Bucket！選 `us-central1` 才能連這個 Bucket 都 100% 免費（選亞洲/歐洲會扣不到 1 美分的儲存/傳出費）。 |
-| **Artifact Registry** | 每月 **0.5 GB** 總儲存空間（切勿開啟付費的 Container Scanning 弱點掃描） | 單張映像檔約 150 MB，且 `deploy.sh` 自動套用 `ar-cleanup-policy.json` **只保留最新 2 版**、自動清除舊版。 |
+| **Artifact Registry** | 每月 **0.5 GB** 總儲存空間（切勿開啟付費的 Container Scanning 弱點掃描） | 單張映像檔約 150 MB，且 `deploy.sh` 自動套用專屬套件前綴清理規則，**只保留最新 2 版**並自動清除舊版。 |
 | **Secret Manager** | 每月 **6 個有效版本**（`Enabled` + `Disabled` 合計）、**10,000 次讀取** | 只用 1 個密碼（`vertex-proxy-key`），Cloud Run 僅在冷啟動時讀取一次；使用 `--rotate-key` 換金鑰時會自動銷毀舊版（`Destroyed` 狀態不計費）。 |
 | **Cloud Build** | 每月 **2,500 分鐘**免費建置時間（預設 `e2-standard-2` 集區） | 建置一次不到 1 分鐘；日後改模型別名用 `--update-env-only` **完全不跑 Cloud Build**。 |
 | **Cloud Logging** | 每月 **50 GiB** 免費日誌額度（保留 30 天） | 僅輸出極精簡啟動與狀態紀錄，個人使用遠低於上限。 |
@@ -170,7 +170,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 4. **忘記清理 Artifact Registry 舊映像檔**
    每次重新執行 `gcloud run deploy --source .` 都會留下一份約 150 MB 舊映像檔，部署四次就超過 0.5 GB 免費額度。`deploy.sh` 已自動以 `packageNamePrefixes` 限定只清理本服務舊版（保留最新 2 版），且會無損合併保留同倉庫其他服務既有的清理規則；同時切記**不要手動開啟付費的 Container Scanning**。
 5. **推理模型思考或長串流撞到 Timeout 導致「雙倍扣款」**
-   注意兩個 Timeout 的語意不同：`UPSTREAM_READ_TIMEOUT`（預設 `600` 秒）管的是「首字思考等待／兩個 chunk 之間最長無回應時間」；Cloud Run 的 `--timeout`（預設拉高為 `1800` 秒，最高可設 `3600` 秒）管的則是「整筆請求從頭到尾的總時長上限」。分開設定可避免大型重構串流超過 10 分鐘被硬斷線、觸發 Agent 自動重試而**重複扣兩次超大上下文輸入費**。
+   注意兩個 Timeout 的語意不同：`UPSTREAM_READ_TIMEOUT`（預設 `600` 秒）管的是「首字思考等待／兩個 chunk 之間最長無回應時間」；Cloud Run 的 `--timeout`（新部署預設拉高為 `1800` 秒，最高可設 `3600` 秒；若為既有服務升級會保留原值，可手動加 `--timeout 1800` 更新）管的則是「整筆請求從頭到尾的總時長上限」。分開設定可避免大型重構串流超過 10 分鐘被硬斷線、觸發 Agent 自動重試而**重複扣兩次超大上下文輸入費**。
 6. **上游報 `429` 卻被代理包成 HTTP `200` 導致 Agent 假死**
    `main.py` 在進入 `StreamingResponse` 前會先檢查 `upstream.status_code != 200`，一旦遇到速率限制（429）或參數錯誤（400）會原封不動還原狀態碼與錯誤內容，讓 Agent 正常觸發自動退避重試。
 7. **MaaS 第三方模型沒先去 Model Garden 點「Enable」**

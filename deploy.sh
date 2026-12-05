@@ -316,18 +316,35 @@ generate_random_key() {
   fi
 }
 
-rotate_secret_versions() {
+add_secret_version() {
   local new_key="$1"
-  info "Adding new API key version to Secret Manager ('${SECRET_NAME}')..."
-  printf "%s" "${new_key}" | gcloud secrets versions add "${SECRET_NAME}" \
+  local ver_name
+  info "Adding new API key version to Secret Manager ('${SECRET_NAME}')..." >&2
+  ver_name="$(printf "%s" "${new_key}" | gcloud secrets versions add "${SECRET_NAME}" \
     --project "${PROJECT_ID}" \
     --data-file=- \
-    --quiet
-  # Destroy older active versions beyond the latest 2 so user never hits >6 versions ($0.06/mo)
+    --format="value(name)")"
+  printf '%s' "${ver_name##*/}"
+}
+
+get_latest_secret_version() {
+  local ver_name
+  ver_name="$(gcloud secrets versions list "${SECRET_NAME}" \
+    --project "${PROJECT_ID}" \
+    --filter="state=ENABLED" \
+    --sort-by="~createTime" \
+    --limit=1 \
+    --format="value(name)" 2>/dev/null || true)"
+  ver_name="${ver_name##*/}"
+  printf '%s' "${ver_name:-latest}"
+}
+
+prune_old_secret_versions() {
+  # Destroy older active versions beyond the latest 2 AFTER Cloud Run switches to the new version
   local old_versions
   old_versions="$(gcloud secrets versions list "${SECRET_NAME}" --project "${PROJECT_ID}" --filter="state!=DESTROYED" --sort-by="~createTime" --format="value(name)" | tail -n +3 || true)"
   for ver in ${old_versions}; do
-    info "Destroying old secret version ${ver} to stay strictly inside 6-version Free Tier..."
+    info "Destroying old secret version ${ver##*/} to stay strictly inside 6-version Free Tier..."
     gcloud secrets versions destroy "${ver}" --secret="${SECRET_NAME}" --project "${PROJECT_ID}" --quiet >/dev/null || true
   done
 }
@@ -426,6 +443,9 @@ if os.environ["DISABLE_DEFAULTS_EXPLICIT"] == "true" or "DISABLE_DEFAULT_ALIASES
 
 if os.environ["CLEAR_ALIASES"] == "true":
     env_map.pop("MODEL_ALIASES", None)
+    env_map.pop("EXTRA_MODEL_ALIASES", None)
+    if os.environ["DISABLE_DEFAULTS_EXPLICIT"] != "true":
+        env_map["DISABLE_DEFAULT_ALIASES"] = "false"
 elif os.environ["ALIASES_EXPLICIT"] == "true":
     if os.environ.get("MODEL_ALIASES", "").strip():
         env_map["MODEL_ALIASES"] = os.environ["MODEL_ALIASES"].strip()
@@ -519,16 +539,17 @@ if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
   fi
   if [[ "${ROTATE_KEY}" == "true" ]]; then
     GENERATED_KEY="$(generate_random_key)"
-    rotate_secret_versions "${GENERATED_KEY}"
-    UPDATE_EXTRA_ARGS+=(--update-secrets "PROXY_API_KEY=${SECRET_NAME}:latest")
+    NEW_SECRET_VER="$(add_secret_version "${GENERATED_KEY}")"
+    UPDATE_EXTRA_ARGS+=(--update-secrets "PROXY_API_KEY=${SECRET_NAME}:${NEW_SECRET_VER}")
   fi
   info "Updating environment configuration on '${SERVICE_NAME}' (zero Cloud Build)..."
   gcloud run services update "${SERVICE_NAME}" \
     --project "${PROJECT_ID}" \
     --region "${REGION}" \
     --env-vars-file "${TMP_ENV_FILE}" \
-    "${UPDATE_EXTRA_ARGS[@]}" \
+    ${UPDATE_EXTRA_ARGS[@]+"${UPDATE_EXTRA_ARGS[@]}"} \
     --quiet
+  [[ "${ROTATE_KEY}" == "true" ]] && prune_old_secret_versions
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
   verify_endpoints "${SERVICE_URL}" "${GENERATED_KEY}"
   ok "Updated '${SERVICE_NAME}' in seconds! URL: ${SERVICE_URL}"
@@ -537,7 +558,7 @@ if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
 fi
 
 # ------------------------------------------------------------------------------
-# Fast Path 2: --rotate-key on an already-deployed service (zero rebuild, touches ONLY secret!)
+# Fast Path 2: --rotate-key on an already-deployed service (zero rebuild, pins exact version!)
 # ------------------------------------------------------------------------------
 if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
   GENERATED_KEY="$(generate_random_key)"
@@ -547,8 +568,9 @@ if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
       --data-file=- \
       --replication-policy="automatic" \
       --quiet
+    NEW_SECRET_VER="$(get_latest_secret_version)"
   else
-    rotate_secret_versions "${GENERATED_KEY}"
+    NEW_SECRET_VER="$(add_secret_version "${GENERATED_KEY}")"
   fi
   gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
     --project "${PROJECT_ID}" \
@@ -556,16 +578,17 @@ if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
     --role="roles/secretmanager.secretAccessor" \
     --condition=None \
     --quiet >/dev/null
-  info "Refreshing Cloud Run revision to load new secret version immediately (zero Cloud Build)..."
+  info "Rolling out new Cloud Run revision pinned to secret version '${NEW_SECRET_VER}' (zero Cloud Build)..."
   gcloud run services update "${SERVICE_NAME}" \
     --project "${PROJECT_ID}" \
     --region "${REGION}" \
-    --update-secrets "PROXY_API_KEY=${SECRET_NAME}:latest" \
+    --update-secrets "PROXY_API_KEY=${SECRET_NAME}:${NEW_SECRET_VER}" \
     --quiet
+  prune_old_secret_versions
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
   verify_endpoints "${SERVICE_URL}" "${GENERATED_KEY}"
   echo ""
-  ok "API key rotated in seconds (all existing env vars left untouched)!"
+  ok "API key rotated to version ${NEW_SECRET_VER} in seconds (all existing env vars left untouched)!"
   echo -e "  ${BOLD}Base URL    :${NC} ${SERVICE_URL}/v1"
   echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
   exit 0
@@ -637,6 +660,7 @@ ok "Runtime & Build Service Account IAM roles configured."
 # 5. Create or reuse Secret Manager API key (protects 6-version Free Tier cap!)
 # ------------------------------------------------------------------------------
 GENERATED_KEY=""
+SECRET_VERSION=""
 if ! gcloud secrets describe "${SECRET_NAME}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
   GENERATED_KEY="${PROXY_API_KEY:-$(generate_random_key)}"
   info "Creating new Secret '${SECRET_NAME}' in Secret Manager..."
@@ -645,13 +669,15 @@ if ! gcloud secrets describe "${SECRET_NAME}" --project "${PROJECT_ID}" >/dev/nu
     --data-file=- \
     --replication-policy="automatic" \
     --quiet
-  ok "Secret '${SECRET_NAME}' created (1 of 6 Free-Tier active versions used)."
+  SECRET_VERSION="$(get_latest_secret_version)"
+  ok "Secret '${SECRET_NAME}' created (version ${SECRET_VERSION}; 1 of 6 Free-Tier active versions used)."
 elif [[ "${ROTATE_KEY}" == "true" ]]; then
   GENERATED_KEY="$(generate_random_key)"
-  rotate_secret_versions "${GENERATED_KEY}"
-  ok "API key rotated and old versions cleaned up."
+  SECRET_VERSION="$(add_secret_version "${GENERATED_KEY}")"
+  ok "New API key version ${SECRET_VERSION} staged in Secret Manager."
 else
-  ok "Secret '${SECRET_NAME}' already exists — reusing latest version (pass --rotate-key to regenerate)."
+  SECRET_VERSION="$(get_latest_secret_version)"
+  ok "Secret '${SECRET_NAME}' already exists — pinning active version ${SECRET_VERSION} (pass --rotate-key to regenerate)."
 fi
 
 info "Granting Secret Manager read access to ${SA_EMAIL}..."
@@ -747,19 +773,21 @@ if [[ "${AR_MERGE_STATUS}" == "SKIP_LIMIT" ]]; then
 else
   PRESERVED_COUNT="${AR_MERGE_STATUS#OK:}"
   info "Applying package-scoped Artifact Registry cleanup policy for '${SERVICE_NAME}' (preserved ${PRESERVED_COUNT} existing rule(s))..."
-  if ! gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+  if gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
     --project "${PROJECT_ID}" \
     --location "${REGION}" \
     --policy "${TMP_AR_POLICY}" \
     --no-dry-run \
+    --quiet >/dev/null 2>&1 || \
+     gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+    --project "${PROJECT_ID}" \
+    --location "${REGION}" \
+    --policy "${TMP_AR_POLICY}" \
     --quiet >/dev/null 2>&1; then
-    gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-      --project "${PROJECT_ID}" \
-      --location "${REGION}" \
-      --policy "${TMP_AR_POLICY}" \
-      --quiet >/dev/null
+    ok "Artifact Registry cleanup policy active (scoped to '${SERVICE_NAME}', keeps latest 2 images)."
+  else
+    warn "Could not auto-apply Artifact Registry cleanup policy (check existing rules in 'cloud-run-source-deploy')."
   fi
-  ok "Artifact Registry cleanup policy active (scoped to '${SERVICE_NAME}', keeps latest 2 images)."
 fi
 
 # ------------------------------------------------------------------------------
@@ -781,7 +809,7 @@ DEPLOY_ARGS=(
   --max-instances "${MAX_INSTANCES}"
   --timeout "${CLOUD_RUN_TIMEOUT}"
   --env-vars-file "${TMP_ENV_FILE}"
-  --set-secrets "PROXY_API_KEY=${SECRET_NAME}:latest"
+  --set-secrets "PROXY_API_KEY=${SECRET_NAME}:${SECRET_VERSION}"
   --quiet
 )
 
@@ -799,6 +827,8 @@ if ! gcloud run deploy "${DEPLOY_ARGS[@]}" --allow-unauthenticated; then
     exit 1
   fi
 fi
+
+[[ "${ROTATE_KEY}" == "true" ]] && prune_old_secret_versions
 
 SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
 ok "Cloud Run service deployed: ${SERVICE_URL}"

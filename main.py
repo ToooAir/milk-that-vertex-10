@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from google.auth.transport.requests import Request as GoogleAuthRequest
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("vertex-openai-proxy")
@@ -187,11 +188,17 @@ def openai_error_response(
     )
 
 
-@app.exception_handler(HTTPException)
-async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(
+    _request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
     if exc.status_code == 401:
         return openai_error_response(
             401, str(exc.detail), "authentication_error", "invalid_api_key"
+        )
+    if exc.status_code == 404:
+        return openai_error_response(
+            404, str(exc.detail), "invalid_request_error", "not_found"
         )
     return openai_error_response(
         exc.status_code, str(exc.detail), "invalid_request_error", exc.status_code

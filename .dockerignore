@@ -14,4 +14,3 @@ venv
 README*.md
 LICENSE
 deploy.sh
-ar-cleanup-policy.json
