@@ -17,7 +17,7 @@ Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoin
 2. Downloading a Service Account JSON key to your laptop is a security nightmare.
 3. Its native OpenAI endpoint returns `404` on `GET /v1/models` (breaking Coding Agent connection checks) and throws `400 Malformed publisher model` if you forget the `publisher/` prefix.
 
-**`milk-that-vertex-10`** puts a single-file (~150 MB image, 256 MiB RAM, <1s cold start) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier** — preserving 100% of native payload fields (`reasoning_content`, etc.) with zero database dependencies:
+**`milk-that-vertex-10`** puts a single-file (~150 MB image, 256 MiB RAM, ~1–2s cold start) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier** — preserving 100% of native payload fields (`reasoning_content`, etc.) with zero database dependencies:
 
 ```text
 [Any Coding Agent]                 [Cloud Run (Always Free)]              [Vertex AI Global]
@@ -46,7 +46,7 @@ Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenA
 
 ## Quick Start: One-Click Deployment (`deploy.sh`)
 
-`deploy.sh` automatically checks your `gcloud` environment (Cloud Shell vs. local terminal), verifies authentication & billing status, creates a least-privilege Service Account, manages Secret Manager keys idempotently, deploys Cloud Run with strict Free Tier flags, and applies Artifact Registry cleanup rules.
+`deploy.sh` automatically checks your `gcloud` environment (Cloud Shell vs. local terminal), verifies authentication & billing status, creates dedicated Service Accounts isolated from the default Compute Engine Editor SA, manages Secret Manager keys idempotently, deploys Cloud Run with strict Free Tier flags, and merges package-scoped Artifact Registry cleanup rules.
 
 ### Option A: Zero-Install via Google Cloud Shell (Recommended)
 
@@ -72,8 +72,9 @@ Common day-2 operations:
 ./deploy.sh --show-key             # Print current API key from Secret Manager
 ./deploy.sh --rotate-key           # Fast 3s key rotation (zero rebuild; auto-destroys old versions)
 ./deploy.sh --update-env-only -a "ds=deepseek-ai/..."  # Fast 3s alias update
+./deploy.sh --strict-models --update-env-only          # Allow ONLY models in MODEL_ALIASES
 ./deploy.sh --clear-aliases --update-env-only          # Reset aliases back to built-in defaults
-./deploy.sh --teardown             # Cleanly delete Cloud Run, Secret, Image & SAs
+./deploy.sh --teardown             # Cleanly delete Cloud Run, Secret, Image, SAs & AR rules
 ```
 
 ---
@@ -91,7 +92,7 @@ You never need to edit `main.py` or rebuild the Docker image just to add or rena
 | `gemini-2.5-flash` | `google/gemini-2.5-flash` |
 | `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
 
-*(You can also pass any full `publisher/model-id` directly from your Coding Agent without registering an alias!)*
+*(By default you can also pass any full `publisher/model-id` directly from your Coding Agent; pass `--strict-models` or `STRICT_MODELS=true` if you want to restrict callers strictly to `MODEL_ALIASES`.)*
 
 ### Adding or Overriding Aliases (`MODEL_ALIASES`)
 
@@ -124,7 +125,7 @@ Once deployed, configure **Cline / Roo Code / Aider / Cursor / OpenCode** under 
 
 - **Base URL**: `https://vertex-openai-proxy-xxxxxx.a.run.app/v1`
 - **API Key**: `sk-vertex-...` *(printed at the end of `./deploy.sh`, or retrieve anytime via `./deploy.sh --show-key`)*
-- **Model ID**: `gemini-3.8-flash` or `deepseek-v4.1-flash`
+- **Model ID**: `deepseek-v4.1-flash` or `gemini-3.8-flash`
 
 ### Verify with `curl`
 
@@ -152,7 +153,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 ## The 7 Deadly Pitfalls (How Not to Blow Your $10)
 
 1. **Setting `min-instances=1` eats the entire Free Tier**
-   Keeping 1 warm instance running 24/7 burns ~2.59M seconds/month, blowing past the 180k vCPU-sec free cap and draining your $10 credit. Keep `min-instances=0` — FastAPI cold-starts in < 1s.
+   Keeping 1 warm instance running 24/7 burns ~2.59M seconds/month, blowing past the 180k vCPU-sec free cap and draining your $10 credit. Keep `min-instances=0` — lightweight FastAPI cold-starts in ~1–2s.
 2. **Deploying outside `us-central1` / `us-west1` / `us-east1` leaks pennies**
    While `asia-east1` and `europe-west1` are Tier 1 for Cloud Run compute, Cloud Storage's 5 GB Free Tier is **US-only** and the 1 GiB free egress is **North America-only**. Stick to `us-central1` for true $0.00 infra.
 3. **Forgetting `--cpu-throttling` (Instance-based vs. Request-based billing)**
@@ -163,9 +164,12 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    DeepSeek / Pro reasoning models can think for >60s before emitting the first token, and massive refactors can stream for >10 minutes. Note that the two timeouts have distinct meanings: `UPSTREAM_READ_TIMEOUT` (`600s` default) bounds max idle silence between chunks/TTFB, while Cloud Run `--timeout` (`1800s` default on new deploys, configurable up to `3600s`; pass `--timeout 1800` explicitly if upgrading an older deployment) bounds total wall-clock request duration so long streams aren't cut off mid-flight and retried (which would double-bill the input prompt).
 6. **Wrapping upstream `429` errors inside HTTP `200` SSE streams**
    Naive streaming proxies open `StreamingResponse` before checking upstream status, causing Coding Agents to hang instead of backing off on rate limits. `main.py` inspects `upstream.status_code != 200` *before* streaming and forwards raw error codes faithfully.
-7. **Third-party MaaS models & GCP Promotional Credit rules**
+7. **Model Garden Credit Eligibility (Pay-as-you-go MaaS ✅ vs. 3P Marketplace ❌) & Spend Guardrails**
    - First, click **Enable** once in GCP Console's **Vertex AI Model Garden** for partner MaaS models like DeepSeek, otherwise Vertex returns `403`/`404`.
-   - **Important Billing Rule**: Under Google Cloud's standard Promotional Credit terms (including Google Developer Program $10/mo credits), **1P Google models (`gemini-*`, `gemma-*`) are covered**, whereas **3P Partner / MaaS / Marketplace models (such as DeepSeek or Claude) are officially listed as excluded** and may bill your payment method directly. Always run a ~$0.01 test first and check **Billing -> Reports** (ensure Credits apply) the next day. Even if 3P MaaS isn't covered on your account, switch the model ID to `gemini-3.8-flash` or `gemini-3.1-pro` on this exact same proxy to burn your $10 credit effortlessly!
+   - **How Google Developer Program $10 Credits Apply**: Credits cover `CLOUD` and `GEO` first-party Google Cloud services (including Vertex AI):
+     - **Covered (1P MaaS & Self-Hosted) ✅**: Token-billed **Pay-as-you-go MaaS** models invoked via Vertex AI API (including **DeepSeek**, Llama, Claude, and Google's own Gemini models) are billed directly as Google Cloud infrastructure usage and **ARE covered by your $10 credit**!
+     - **Excluded (3P Cloud Marketplace) ❌**: Models or SaaS offerings that require subscribing to an external vendor license/contract through **Google Cloud Marketplace** are billed as third-party charges and cannot use promotional credits.
+   - **Spend Protection**: Because Cloud Run is internet-reachable (`--max-instances=3`), set a **$5 GCP Billing Budget alert**, consider setting a per-minute token quota override in **IAM & Admin -> Quotas** for Vertex AI, and enable `--strict-models` if storing your API key in cloud-synced editors like Cursor.
 
 ---
 

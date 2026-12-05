@@ -37,12 +37,14 @@ ALIASES_EXPLICIT=false
 READ_TIMEOUT_EXPLICIT=false
 CLOUD_RUN_TIMEOUT_EXPLICIT=false
 DISABLE_DEFAULTS_EXPLICIT=false
+STRICT_MODELS_EXPLICIT=false
 
 [[ -n "${GCP_LOCATION+x}" ]]            && LOCATION_EXPLICIT=true
 [[ -n "${MODEL_ALIASES+x}" ]]           && ALIASES_EXPLICIT=true
 [[ -n "${UPSTREAM_READ_TIMEOUT+x}" ]]   && READ_TIMEOUT_EXPLICIT=true
 [[ -n "${CLOUD_RUN_TIMEOUT+x}" ]]       && CLOUD_RUN_TIMEOUT_EXPLICIT=true
 [[ -n "${DISABLE_DEFAULT_ALIASES+x}" ]] && DISABLE_DEFAULTS_EXPLICIT=true
+[[ -n "${STRICT_MODELS+x}" ]]           && STRICT_MODELS_EXPLICIT=true
 
 # Crash-proof .env loader (handles missing EOF newline, CRLF, 'export ', quotes, inline comments)
 trim_ws() {
@@ -80,6 +82,7 @@ if [[ -f ".env" ]]; then
         UPSTREAM_READ_TIMEOUT)   READ_TIMEOUT_EXPLICIT=true ;;
         CLOUD_RUN_TIMEOUT)       CLOUD_RUN_TIMEOUT_EXPLICIT=true ;;
         DISABLE_DEFAULT_ALIASES) DISABLE_DEFAULTS_EXPLICIT=true ;;
+        STRICT_MODELS)           STRICT_MODELS_EXPLICIT=true ;;
       esac
     fi
   done < ".env"
@@ -98,11 +101,13 @@ UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT:-600}"
 CLOUD_RUN_TIMEOUT="${CLOUD_RUN_TIMEOUT:-1800}"
 MODEL_ALIASES="${MODEL_ALIASES:-}"
 DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES:-false}"
+STRICT_MODELS="${STRICT_MODELS:-false}"
 
 ROTATE_KEY=false
 FORCE_REBUILD=false
 UPDATE_ENV_ONLY=false
 CLEAR_ALIASES=false
+ALLOW_ORG_BYPASS=false
 TEARDOWN=false
 AUTO_YES=false
 SHOW_EXISTING_KEY=false
@@ -118,13 +123,16 @@ Options:
   -s, --service NAME        Cloud Run service name (default: vertex-openai-proxy)
   -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;fast=google/..."
       --clear-aliases       Clear custom MODEL_ALIASES and revert to built-in defaults
+      --strict-models       Allow ONLY models listed in MODEL_ALIASES (blocks arbitrary models)
+      --no-strict-models    Allow any valid Vertex publisher/model ID (default)
       --read-timeout SEC    Max idle seconds between upstream chunks / thinking TTFB (default: 600)
       --timeout SEC         Cloud Run max total request wall-clock seconds, up to 3600 (default: 1800)
       --update-env-only     Fast-update specified env vars without rebuilding image (preserves others)
       --rotate-key          Generate a new API key (fast 3s update if deployed; destroys old versions)
       --rebuild             Force full Docker rebuild when combined with --rotate-key
+      --allow-org-bypass    Permit '--no-invoker-iam-check' if Org Policy blocks 'allUsers'
       --show-key            Read and print existing API key from Secret Manager
-      --teardown            Delete all proxy resources (Cloud Run, Secret, Image, SAs) cleanly
+      --teardown            Delete all proxy resources (Cloud Run, Secret, Image, SAs, AR rules)
   -y, --yes                 Non-interactive mode (skip confirmation prompts)
   -h, --help                Show this help message
 EOF
@@ -146,11 +154,14 @@ while [[ $# -gt 0 ]]; do
     -s|--service)         require_arg "$@"; SERVICE_NAME="$2"; shift 2 ;;
     -a|--aliases)         require_arg "$@"; MODEL_ALIASES="$2"; ALIASES_EXPLICIT=true; shift 2 ;;
     --clear-aliases)      MODEL_ALIASES=""; ALIASES_EXPLICIT=true; CLEAR_ALIASES=true; shift ;;
+    --strict-models)      STRICT_MODELS="true"; STRICT_MODELS_EXPLICIT=true; shift ;;
+    --no-strict-models)   STRICT_MODELS="false"; STRICT_MODELS_EXPLICIT=true; shift ;;
     --read-timeout)       require_arg "$@"; UPSTREAM_READ_TIMEOUT="$2"; READ_TIMEOUT_EXPLICIT=true; shift 2 ;;
     --timeout)            require_arg "$@"; CLOUD_RUN_TIMEOUT="$2"; CLOUD_RUN_TIMEOUT_EXPLICIT=true; shift 2 ;;
     --update-env-only)    UPDATE_ENV_ONLY=true; shift ;;
     --rotate-key)         ROTATE_KEY=true; shift ;;
     --rebuild)            FORCE_REBUILD=true; shift ;;
+    --allow-org-bypass)   ALLOW_ORG_BYPASS=true; shift ;;
     --show-key)           SHOW_EXISTING_KEY=true; shift ;;
     --teardown)           TEARDOWN=true; shift ;;
     -y|--yes)             AUTO_YES=true; shift ;;
@@ -344,10 +355,11 @@ verify_endpoints() {
   if ! command -v curl >/dev/null 2>&1; then
     return 0
   fi
-  if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
-    ok "Health check passed (${url}/healthz -> 200 OK)."
+  # Use '/health' because Cloud Run's Google Front End intercepts '*z' paths like '/healthz' externally
+  if curl -fsS "${url}/health" >/dev/null 2>&1; then
+    ok "Health check passed (${url}/health -> 200 OK)."
   else
-    warn "Health check '${url}/healthz' did not return 200 yet."
+    warn "Health check '${url}/health' did not return 200 yet."
   fi
   if [[ -z "${api_key}" ]]; then
     local active_ver
@@ -355,7 +367,8 @@ verify_endpoints() {
     api_key="$(gcloud secrets versions access "${active_ver}" --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
   fi
   if [[ -n "${api_key}" ]]; then
-    if curl -fsS -H "Authorization: Bearer ${api_key}" "${url}/v1/models" >/dev/null 2>&1; then
+    # Pass Authorization header via stdin (-K -) so the API key never appears in 'ps' process list
+    if printf 'header = "Authorization: Bearer %s"\n' "${api_key}" | curl -fsS -K - "${url}/v1/models" >/dev/null 2>&1; then
       ok "Authenticated check passed (${url}/v1/models -> 200 OK)."
     else
       warn "'${url}/v1/models' check failed — verify Secret Manager key or service logs."
@@ -410,6 +423,13 @@ if [[ "${TEARDOWN}" == "true" ]]; then
   info "Deleting container image package from Artifact Registry..."
   gcloud artifacts docker images delete "${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}" --delete-tags --quiet 2>/dev/null || warn "Image package already absent."
 
+  info "Cleaning up '${SERVICE_NAME}' Artifact Registry cleanup rules..."
+  gcloud artifacts repositories delete-cleanup-policies cloud-run-source-deploy \
+    --project "${PROJECT_ID}" \
+    --location "${REGION}" \
+    --policy-names="${SERVICE_NAME}-delete-old,${SERVICE_NAME}-keep-latest-2" \
+    --quiet >/dev/null 2>&1 || true
+
   info "Removing project IAM bindings & Service Accounts..."
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${SA_EMAIL}" --role="roles/aiplatform.user" --condition=None --quiet >/dev/null 2>&1 || true
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${BUILD_SA_EMAIL}" --role="roles/run.builder" --condition=None --quiet >/dev/null 2>&1 || true
@@ -454,11 +474,13 @@ SUMMARY_INFO="$(
   GCP_LOCATION="${GCP_LOCATION}" \
   UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT}" \
   DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES}" \
+  STRICT_MODELS="${STRICT_MODELS}" \
   MODEL_ALIASES="${MODEL_ALIASES}" \
   LOCATION_EXPLICIT="${LOCATION_EXPLICIT}" \
   ALIASES_EXPLICIT="${ALIASES_EXPLICIT}" \
   READ_TIMEOUT_EXPLICIT="${READ_TIMEOUT_EXPLICIT}" \
   DISABLE_DEFAULTS_EXPLICIT="${DISABLE_DEFAULTS_EXPLICIT}" \
+  STRICT_MODELS_EXPLICIT="${STRICT_MODELS_EXPLICIT}" \
   CLEAR_ALIASES="${CLEAR_ALIASES}" \
   SERVICE_EXISTS="${SERVICE_EXISTS}" \
   python3 - "${TMP_EXISTING_JSON}" "${TMP_ENV_FILE}" <<'PYEOF'
@@ -490,6 +512,9 @@ if os.environ["READ_TIMEOUT_EXPLICIT"] == "true" or "UPSTREAM_READ_TIMEOUT" not 
 
 if os.environ["DISABLE_DEFAULTS_EXPLICIT"] == "true" or "DISABLE_DEFAULT_ALIASES" not in env_map:
     env_map["DISABLE_DEFAULT_ALIASES"] = str(os.environ["DISABLE_DEFAULT_ALIASES"])
+
+if os.environ["STRICT_MODELS_EXPLICIT"] == "true" or "STRICT_MODELS" not in env_map:
+    env_map["STRICT_MODELS"] = str(os.environ["STRICT_MODELS"])
 
 if os.environ["CLEAR_ALIASES"] == "true":
     env_map.pop("MODEL_ALIASES", None)
@@ -782,7 +807,8 @@ import json, os, sys
 
 desc_path, policy_out = sys.argv[1], sys.argv[2]
 svc = os.environ["SERVICE_NAME"]
-our_names = {f"{svc}-delete-old", f"{svc}-keep-latest-2", "delete-old-images", "keep-latest-2"}
+# Only match our own service-prefixed rule names (never overwrite user-created generic rule names!)
+our_names = {f"{svc}-delete-old", f"{svc}-keep-latest-2"}
 
 try:
     repo = json.load(open(desc_path, encoding="utf-8"))
@@ -791,6 +817,7 @@ except Exception:
 
 merged = []
 existing_map = repo.get("cleanupPolicies") or {}
+keep_dry_run = bool(repo.get("cleanupPolicyDryRun")) and any(k not in our_names for k in existing_map)
 for name, body in existing_map.items():
     if name in our_names or not isinstance(body, dict):
         continue
@@ -832,29 +859,42 @@ if len(merged) > 10:
 else:
     with open(policy_out, "w", encoding="utf-8") as f:
         json.dump(merged, f, indent=2)
-    print(f"OK:{len(merged) - 2}")
+    mode_flag = "DRY_RUN" if keep_dry_run else "ACTIVE"
+    print(f"OK:{mode_flag}:{len(merged) - 2}")
 PYEOF
 )"
 
 if [[ "${AR_MERGE_STATUS}" == "SKIP_LIMIT" ]]; then
   warn "Repository 'cloud-run-source-deploy' already has >=9 custom cleanup policies; skipping policy update to avoid overwriting them."
 else
-  PRESERVED_COUNT="${AR_MERGE_STATUS#OK:}"
+  AR_REST="${AR_MERGE_STATUS#OK:}"
+  AR_MODE="${AR_REST%%:*}"
+  PRESERVED_COUNT="${AR_REST#*:}"
   info "Applying package-scoped Artifact Registry cleanup policy for '${SERVICE_NAME}' (preserved ${PRESERVED_COUNT} existing rule(s))..."
-  if gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-    --project "${PROJECT_ID}" \
-    --location "${REGION}" \
-    --policy "${TMP_AR_POLICY}" \
-    --no-dry-run \
-    --quiet >/dev/null 2>&1 || \
-     gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-    --project "${PROJECT_ID}" \
-    --location "${REGION}" \
-    --policy "${TMP_AR_POLICY}" \
-    --quiet >/dev/null 2>&1; then
-    ok "Artifact Registry cleanup policy active (scoped to '${SERVICE_NAME}', keeps latest 2 images)."
+  if [[ "${AR_MODE}" == "DRY_RUN" ]]; then
+    warn "Existing 'cloud-run-source-deploy' has dry-run enabled for other services; preserving '--dry-run' mode."
+    gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+      --project "${PROJECT_ID}" \
+      --location "${REGION}" \
+      --policy "${TMP_AR_POLICY}" \
+      --dry-run \
+      --quiet >/dev/null 2>&1 || warn "Could not update Artifact Registry cleanup policy."
   else
-    warn "Could not auto-apply Artifact Registry cleanup policy (check existing rules in 'cloud-run-source-deploy')."
+    if gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+      --project "${PROJECT_ID}" \
+      --location "${REGION}" \
+      --policy "${TMP_AR_POLICY}" \
+      --no-dry-run \
+      --quiet >/dev/null 2>&1 || \
+       gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+      --project "${PROJECT_ID}" \
+      --location "${REGION}" \
+      --policy "${TMP_AR_POLICY}" \
+      --quiet >/dev/null 2>&1; then
+      ok "Artifact Registry cleanup policy active (scoped to '${SERVICE_NAME}', keeps latest 2 images)."
+    else
+      warn "Could not auto-apply Artifact Registry cleanup policy (check existing rules in 'cloud-run-source-deploy')."
+    fi
   fi
 fi
 
@@ -883,13 +923,26 @@ DEPLOY_ARGS=(
 
 if ! gcloud run deploy "${DEPLOY_ARGS[@]}" --allow-unauthenticated; then
   if gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" >/dev/null 2>&1; then
-    warn "Service deployed, but '--allow-unauthenticated' IAM binding was blocked (likely Org Policy)."
-    info "Enabling public HTTPS access via '--no-invoker-iam-check' (zero rebuild)..."
-    gcloud run services update "${SERVICE_NAME}" \
-      --project "${PROJECT_ID}" \
-      --region "${REGION}" \
-      --no-invoker-iam-check \
-      --quiet
+    warn "Service deployed, but '--allow-unauthenticated' IAM binding was blocked (likely Organization Policy)."
+    APPLY_BYPASS=false
+    if [[ "${ALLOW_ORG_BYPASS}" == "true" ]]; then
+      APPLY_BYPASS=true
+    elif [[ -t 0 && "${AUTO_YES}" == "false" ]]; then
+      read -r -p "Disable Cloud Run IAM invoker check ('--no-invoker-iam-check') to allow public HTTPS access? [y/N] " CONFIRM_BYPASS
+      [[ "${CONFIRM_BYPASS:-N}" =~ ^[Yy]$ ]] && APPLY_BYPASS=true
+    fi
+    if [[ "${APPLY_BYPASS}" == "true" ]]; then
+      info "Enabling public HTTPS access via '--no-invoker-iam-check' (zero rebuild)..."
+      gcloud run services update "${SERVICE_NAME}" \
+        --project "${PROJECT_ID}" \
+        --region "${REGION}" \
+        --no-invoker-iam-check \
+        --quiet
+    else
+      err "Public access was NOT enabled to respect your Organization Policy."
+      err "If permitted by your organization, re-run with '--allow-org-bypass'."
+      exit 1
+    fi
   else
     err "Cloud Run deployment failed. Check the Cloud Build logs link above."
     exit 1
@@ -920,7 +973,7 @@ if [[ -n "${GENERATED_KEY}" ]]; then
 else
   echo -e "  ${BOLD}API Key  :${NC} (existing secret reused — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
 fi
-echo -e "  ${BOLD}Model ID :${NC} gemini-3.8-flash   (or deepseek-v4.1-flash / gemini-2.5-flash / gemini-3.1-pro)"
+echo -e "  ${BOLD}Model ID :${NC} deepseek-v4.1-flash   (or gemini-3.8-flash / gemini-2.5-flash / gemini-3.1-pro)"
 echo ""
 echo "Quick test command:"
 echo "  curl -N \"${SERVICE_URL}/v1/chat/completions\" \\"

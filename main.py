@@ -11,7 +11,6 @@ from contextlib import asynccontextmanager
 import google.auth
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -19,8 +18,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("vertex-openai-proxy")
 
-# Strict allowlist for Vertex AI location (default 'global' is recommended for best quota & model coverage)
 LOCATION_RE = re.compile(r"^(?:global|[a-z]{2,20}-[a-z]{2,20}[0-9]{1,2})$")
+
+
+def _is_truthy(val: str) -> bool:
+    return val.strip().lower() in {"1", "true", "yes"}
 
 
 def validate_location(loc: str) -> str:
@@ -34,8 +36,9 @@ def validate_location(loc: str) -> str:
 
 PROJECT_ID = os.environ["GCP_PROJECT_ID"].strip()
 LOCATION = validate_location(os.environ.get("GCP_LOCATION", "global") or "global")
-PROXY_API_KEY = os.environ["PROXY_API_KEY"]
+PROXY_API_KEY_BYTES = os.environ["PROXY_API_KEY"].encode("utf-8")
 READ_TIMEOUT = float(os.environ.get("UPSTREAM_READ_TIMEOUT", "600"))
+STRICT_MODELS = _is_truthy(os.environ.get("STRICT_MODELS", "false"))
 TOKEN_REFRESH_BUFFER = datetime.timedelta(minutes=5)
 
 if LOCATION == "global":
@@ -49,7 +52,7 @@ else:
         f"/locations/{LOCATION}/endpoints/openapi/chat/completions"
     )
 
-# 預設短名稱對應表（可透過環境變數 MODEL_ALIASES 新增/覆寫，或設 DISABLE_DEFAULT_ALIASES=true 停用預設）
+# 預設短名稱對應表（可透過 MODEL_ALIASES 新增/覆寫，或設 DISABLE_DEFAULT_ALIASES=true 停用預設）
 DEFAULT_MODEL_ALIASES: dict[str, str] = {
     "deepseek-v4.1-flash": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
@@ -89,12 +92,9 @@ def parse_alias_env(raw: str) -> dict[str, str]:
 
 
 def load_model_aliases() -> dict[str, str]:
-    disable_defaults = os.environ.get("DISABLE_DEFAULT_ALIASES", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-    merged: dict[str, str] = {} if disable_defaults else dict(DEFAULT_MODEL_ALIASES)
+    merged: dict[str, str] = (
+        {} if _is_truthy(os.environ.get("DISABLE_DEFAULT_ALIASES", "")) else dict(DEFAULT_MODEL_ALIASES)
+    )
     for env_name in ("MODEL_ALIASES", "EXTRA_MODEL_ALIASES"):
         raw = os.environ.get(env_name, "")
         if raw.strip():
@@ -103,6 +103,7 @@ def load_model_aliases() -> dict[str, str]:
 
 
 MODEL_ALIASES = load_model_aliases()
+ALLOWED_MODELS = set(MODEL_ALIASES.keys()) | set(MODEL_ALIASES.values())
 token_lock = asyncio.Lock()
 
 
@@ -147,14 +148,14 @@ async def get_access_token(app: FastAPI, force_refresh: bool = False) -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(
-        "Starting proxy for project=%s location=%s aliases=%d read_timeout=%ss",
+        "Starting proxy project=%s location=%s aliases=%d strict_models=%s read_timeout=%ss",
         PROJECT_ID,
         LOCATION,
         len(MODEL_ALIASES),
+        STRICT_MODELS,
         READ_TIMEOUT,
     )
     app.state.credentials = None
-    # read timeout 控制思考等待與兩個 SSE chunk 之間的最大閒置秒數（預設 600 秒）
     app.state.client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=15.0, read=READ_TIMEOUT, write=60.0, pool=15.0),
         limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
@@ -164,12 +165,6 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Milk That Vertex $10 Proxy", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
-)
 
 
 def openai_error_response(
@@ -208,12 +203,15 @@ async def http_exception_handler(
 def verify_api_key(request: Request) -> None:
     auth = request.headers.get("authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-    if not token or not secrets.compare_digest(token, PROXY_API_KEY):
+    if not token or not secrets.compare_digest(token.encode("utf-8"), PROXY_API_KEY_BYTES):
         raise HTTPException(status_code=401, detail="Invalid API key")
 
 
+# Note: Cloud Run's Google Front End intercepts external requests to '*z' paths like '/healthz',
+# so '/health' is used for external checks while '/healthz' is kept for internal container probes.
+@app.get("/health")
 @app.get("/healthz")
-async def healthz():
+async def health():
     return {"status": "ok"}
 
 
@@ -240,6 +238,8 @@ async def list_models(request: Request):
 @app.get("/v1/v1/models/{model_id:path}")
 async def retrieve_model(model_id: str, request: Request):
     verify_api_key(request)
+    if STRICT_MODELS and model_id not in ALLOWED_MODELS:
+        raise HTTPException(status_code=404, detail=f"Model '{model_id}' is not in allowed list")
     return {
         "id": model_id,
         "object": "model",
@@ -264,6 +264,11 @@ async def chat_completions(request: Request):
     raw_model = str(payload.get("model", "")).strip()
     if not raw_model:
         raise HTTPException(status_code=400, detail="Field 'model' is required")
+    if STRICT_MODELS and raw_model not in ALLOWED_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Model '{raw_model}' is not allowed (STRICT_MODELS=true)",
+        )
 
     payload["model"] = MODEL_ALIASES.get(raw_model, raw_model)
     client: httpx.AsyncClient = request.app.state.client
@@ -280,13 +285,12 @@ async def chat_completions(request: Request):
         "Content-Type": "application/json",
     }
 
-    if payload.get("stream"):
+    if payload.get("stream") is True:
         upstream: httpx.Response | None = None
         try:
             req = client.build_request("POST", UPSTREAM_URL, json=payload, headers=headers)
             upstream = await client.send(req, stream=True)
 
-            # 若恰逢權杖在網路傳輸瞬間過期收到 401，強制重刷一次權杖重試
             if upstream.status_code == 401:
                 await upstream.aclose()
                 upstream = None
@@ -295,7 +299,6 @@ async def chat_completions(request: Request):
                 req = client.build_request("POST", UPSTREAM_URL, json=payload, headers=headers)
                 upstream = await client.send(req, stream=True)
 
-            # 上游若回 400/403/404/429，必須直接還原狀態碼與錯誤內容，不可包成 SSE 200
             if upstream.status_code != 200:
                 error_body = await upstream.aread()
                 status_code = upstream.status_code

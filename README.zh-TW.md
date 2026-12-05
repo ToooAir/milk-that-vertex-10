@@ -12,7 +12,7 @@
 
 領了 **Google Developer Program 每月 $10 美金抵用金**（或是新帳號 $300 試用金），想接進 **Cline、Roo Code、Aider、Cursor、OpenCode** 爽刷寫扣？
 
-這套架構的核心思路非常單純：**利用 Vertex AI 本身內建 OpenAI 相容端點的特性，在 Cloud Run 放一層約 130 行的「驗證轉換＋透明串流代理」**。整個代理基礎設施嚴格壓在 GCP Always Free 免費額度內，讓你的 10 美金 100% 拿去燒 Token，一毛錢都不浪費在伺服器上：
+這套架構的核心思路非常單純：**利用 Vertex AI 本身內建 OpenAI 相容端點的特性，在 Cloud Run 放一層單一檔案的「驗證轉換＋透明串流代理」**。整個代理基礎設施嚴格壓在 GCP Always Free 免費額度內，讓你的 10 美金 100% 拿去燒 Token，一毛錢都不浪費在伺服器上：
 
 ```text
 [任意 Coding Agent]                [Cloud Run (Always Free)]               [Vertex AI Global]
@@ -21,7 +21,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 ```
 
 **核心特色**：
-- **極致輕量零負擔**：單檔 FastAPI + `httpx`（Docker 映像檔約 150 MB、256 MiB RAM、冷啟動 < 1 秒、無資料庫依賴）。
+- **極致輕量零負擔**：單檔 FastAPI + `httpx`（Docker 映像檔約 150 MB、256 MiB RAM、約 1～2 秒極速冷啟動、無資料庫依賴）。
 - **100% 透明轉發**：不攔截或過濾未知欄位，完整保留推理模型的 `reasoning_content` 與 Vertex 原生參數。
 - **補齊原生端點痛點**：自動補上 Coding Agent 連線檢查必備的 `GET /v1/models`（防 404），並內建短別名自動展開 `publisher/` 前綴（防 400）。
 
@@ -78,10 +78,11 @@ gcloud auth login
 # -l, --location LOC      指定 Vertex AI 端點（預設 global 容量最大最齊全，通常無需修改）
 # -a, --aliases STR       自訂模型別名對應字串（未指定時重跑腳本會自動保留雲端既有別名）
 #     --clear-aliases     清空自訂別名，恢復為內建預設清單
+#     --strict-models     開啟模型白名單模式（僅放行 MODEL_ALIASES 內的模型，防盜刷高價模型）
 #     --update-env-only   秒級更新環境變數與模型別名（免重編 Docker、零 Cloud Build 消耗）
 #     --rotate-key        3 秒換發新 API Key 並自動銷毀舊版本（免重編 Docker、保護 6 版免費上限）
 #     --show-key          從 Secret Manager 讀取並印出目前的固定 API Key
-#     --teardown          一鍵完整退場（清除 Cloud Run、Secret、映像檔與專屬 Service Accounts）
+#     --teardown          一鍵完整退場（清除 Cloud Run、Secret、映像檔、SA 與專屬清理規則）
 ```
 
 ---
@@ -99,7 +100,7 @@ gcloud auth login
 | `gemini-2.5-flash` | `google/gemini-2.5-flash` |
 | `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
 
-*(提示：即使沒設定別名，你也可以直接在 Coding Agent 填入完整的 `publisher/model-id`，代理會 100% 原樣透傳！)*
+*(提示：預設可直接填入任意完整的 `publisher/model-id` 原樣透傳；若金鑰會存放在 Cursor 等雲端同步工具，可加 `--strict-models` 或設 `STRICT_MODELS=true` 限制只能呼叫別名表內的模型！)*
 
 ### 自訂別名語法支援
 
@@ -134,7 +135,7 @@ gcloud auth login
 
 - **Base URL**：`https://vertex-openai-proxy-xxxxxx.a.run.app/v1`
 - **API Key**：`sk-vertex-...`（忘記時可隨時執行 `./deploy.sh --show-key` 查詢）
-- **Model ID**：`gemini-3.8-flash` 或 `deepseek-v4.1-flash`
+- **Model ID**：`deepseek-v4.1-flash` 或 `gemini-3.8-flash`
 
 ### 用 `curl` 驗證模型清單與串流回應
 
@@ -162,7 +163,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 ## 最容易踩的 8 個坑（護住你的 10 美金避坑清單）
 
 1. **手癢把 `min-instances` 設成 `1` 直接吃穿免費額度**
-   只要開 1 台常駐執行個體，一個月會燒掉約 259 萬秒，瞬間衝破每月 18 萬 vCPU-秒免費上限開始扣你的 10 美金甚至刷卡。維持 `min-instances=0`，FastAPI 冷啟動不到 1 秒幾乎無感。
+   只要開 1 台常駐執行個體，一個月會燒掉約 259 萬秒，瞬間衝破每月 18 萬 vCPU-秒免費上限開始扣你的 10 美金甚至刷卡。維持 `min-instances=0`，輕量 FastAPI 冷啟動約 1～2 秒幾乎無感。
 2. **在 Console 網頁手動改設定時誤切到 Instance-based Billing**
    GCP 網頁介面有時預設勾選「Instance-based billing（執行個體生命週期計費）」，導致請求結束後等待縮容的閒置時間也在算錢。`deploy.sh` 已強制加上 `--cpu-throttling` 確保只在處理請求時算秒數。
 3. **選了非美國區域部署，結果被 Cloud Storage 與傳出流量偷扣零頭**
@@ -175,8 +176,11 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    `main.py` 在進入 `StreamingResponse` 前會先檢查 `upstream.status_code != 200`，一旦遇到速率限制（429）或參數錯誤（400）會原封不動還原狀態碼與錯誤內容，讓 Agent 正常觸發自動退避重試。
 7. **MaaS 第三方模型沒先去 Model Garden 點「Enable」**
    像 DeepSeek 這類合作夥伴 MaaS 模型，首次使用前必須先到 GCP Console 的 **Vertex AI Model Garden** 頁面手動點一次 **Enable** 同意條款，否則就算 IAM 權限全對也會回 `403` 或 `404`。
-8. **第三方 MaaS 抵用金條款限制 ＋ 一魚兩吃驗證法**
-   根據 Google Cloud 官方 Promotional Credits 條款（包含 Google Developer Program 每月 $10 抵用金），**Google 原廠第一方模型（`gemini-*`、`gemma-*`）明確在抵用範圍內**，而 **Model Garden / Marketplace 的第三方合作夥伴與 MaaS 模型（如 DeepSeek、Claude 等）在標準條款中列為排除項目**（可能會直接刷信用卡而不扣贈金）。因此強烈建議先跑約 $0.01 美金測試並等隔天帳單報表（Billing Reports）確認 Credits 欄位有無成功折抵。萬一實測不能抵扣 DeepSeek，**這座代理完全沒有白搭**——直接在 Agent 把模型改成 `gemini-3.8-flash` 或 `gemini-3.1-pro`，照樣零成本榨乾每月 10 美金！
+8. **Model Garden 抵用金折抵準則（隨收隨付 MaaS 適用 ✅ vs. Marketplace 排除 ❌）＋止損防護**
+   Google Developer Program 進階權益抵用金廣泛適用於 `CLOUD` 與 `GEO` 第一方 Google Cloud 平台服務（包含 Vertex AI），判斷模型能否折抵的方式如下：
+   - **符合折抵資格（第一方 MaaS 或自行代管）✅**：凡提供依 Token 計費的**隨收隨付（Pay-as-you-go）MaaS 定價**（例如透過 Vertex AI API 直接呼叫的 **DeepSeek**、Llama、Claude 以及 Google 自家 Gemini 系列），用量皆直接計為 Google Cloud 基礎架構用量，**完全適用 $10 促銷抵用額**！
+   - **不符合資格（第三方 Marketplace）❌**：若模型需要透過 **Google Cloud Marketplace** 訂閱外部軟體廠商授權或第三方 SaaS 合約，該筆屬於第三方費用，無法以促銷抵用額折抵。
+   - **花費封頂保護建議**：由於端點對外公開，除了預設鎖定 `--max-instances=3` 與可開啟 `--strict-models` 模型白名單外，強烈建議到 **GCP Billing 設定 $5 預算通知**（注意預算僅通知不會自動斷電），若想硬性封頂可同步到 **IAM & Admin → Quotas** 調降 Vertex AI 每分鐘請求／Token 配額上限。
 
 ---
 
