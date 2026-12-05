@@ -177,10 +177,13 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    - **How Google Developer Program $10 Credits Apply**: Credits cover `CLOUD` and `GEO` first-party Google Cloud services (including Vertex AI):
      - **Covered (1P MaaS & Self-Hosted) ✅**: Token-billed **Pay-as-you-go MaaS** models invoked via Vertex AI API (including **DeepSeek**, Llama, Claude, and Google's own Gemini models) are billed directly as Google Cloud infrastructure usage and **ARE covered by your $10 credit**!
      - **Excluded (3P Cloud Marketplace) ❌**: Models or SaaS offerings that require subscribing to an external vendor license/contract through **Google Cloud Marketplace** are billed as third-party charges and cannot use promotional credits.
-   - **Spend Protection**: Because Cloud Run is internet-reachable (`--max-instances=3`), set a **$5 GCP Billing Budget alert**, consider setting a per-minute token quota override in **IAM & Admin -> Quotas** for Vertex AI, and enable `--strict-models` if storing your API key in cloud-synced editors like Cursor.
+   - **Spend Protection**: Because Cloud Run is internet-reachable (`--max-instances=3`), enable `--strict-models` if storing your API key in cloud-synced editors like Cursor, and **manually create two GCP Billing Budgets** (`deploy.sh` intentionally never mutates your Billing Account so you stay in full control of recipients and scope):
+     - **Credit Tracker (gross spend / exclude credits)**: set to **$10** (50% / 80% / 100% alerts) to track how much of your monthly $10 credit remains.
+     - **Credit-Card Tripwire (net spend / include credits)**: set to **$1** (50% / 100% alerts) — stays silent at `$0` net while credits cover usage, and alerts immediately if you exceed $10 or a model stops qualifying for credits!
+     - *(Note: Budgets send email alerts only and do not hard-cap spend; for hard caps, lower per-minute Vertex AI token quotas under **IAM & Admin -> Quotas**.)*
 
 > [!WARNING]
-> **Billing Policy Disclaimer (Use at Your Own Risk)**: Google Cloud may modify promotional credit terms, Free Tier limits, or Model Garden MaaS SKU classifications at any time without prior notice. If a model stops qualifying for credit coverage one day, **your linked payment method will be charged directly**. Always run a tiny test first, check **GCP Console -> Billing -> Reports** (confirm the *Credits* deduction column applies), and **manually configure Budgets & Alerts in GCP Billing** (e.g., at $1, $5, and $10) so you are notified immediately of unexpected spend!
+> **Billing Policy Disclaimer (Use at Your Own Risk)**: Google Cloud may modify promotional credit terms, Free Tier limits, or Model Garden MaaS SKU classifications at any time without prior notice. If a model stops qualifying for credit coverage one day, **your linked payment method will be charged directly**. Always run a tiny test first, check **GCP Console -> Billing -> Reports** (confirm the *Credits* deduction column applies), and **manually configure the dual Budgets & Alerts above in GCP Billing** so you are notified immediately of unexpected spend!
 
 ---
 

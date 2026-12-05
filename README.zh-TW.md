@@ -185,10 +185,13 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    Google Developer Program 進階權益抵用金廣泛適用於 `CLOUD` 與 `GEO` 第一方 Google Cloud 平台服務（包含 Vertex AI），判斷模型能否折抵的方式如下：
    - **符合折抵資格（第一方 MaaS 或自行代管）✅**：凡提供依 Token 計費的**隨收隨付（Pay-as-you-go）MaaS 定價**（例如透過 Vertex AI API 直接呼叫的 **DeepSeek**、Llama、Claude 以及 Google 自家 Gemini 系列），用量皆直接計為 Google Cloud 基礎架構用量，**完全適用 $10 促銷抵用額**！
    - **不符合資格（第三方 Marketplace）❌**：若模型需要透過 **Google Cloud Marketplace** 訂閱外部軟體廠商授權或第三方 SaaS 合約，該筆屬於第三方費用，無法以促銷抵用額折抵。
-   - **花費封頂保護建議**：由於端點對外公開，除了預設鎖定 `--max-instances=3` 與可開啟 `--strict-models` 模型白名單外，強烈建議到 **GCP Billing 設定 $5 預算通知**（注意預算僅通知不會自動斷電），若想硬性封頂可同步到 **IAM & Admin → Quotas** 調降 Vertex AI 每分鐘請求／Token 配額上限。
+   - **花費封頂保護建議**：由於端點對外公開，除了預設鎖定 `--max-instances=3` 與可開啟 `--strict-models` 模型白名單外，強烈建議**手動到 GCP Billing 建立兩組預算告警**（`deploy.sh` 刻意不越權修改你的帳單帳戶，請自行設定並確認收件信箱）：
+     - **額度追蹤（不計入抵用金／原價）**：設 **$10**（50% / 80% / 100% 通知），掌握本月免費額度已用比例。
+     - **信用卡防漏財（計入抵用金／扣除後實付）**：設 **$1**（50% / 100% 通知），正常折抵時實付 `$0` 不會吵你，但只要超額或某模型突然不能折抵開始真的刷卡立刻警報！
+     - *(註：預算告警僅寄信通知、不會自動斷電；若想硬性封頂，可同步到 **IAM & Admin → Quotas** 調降 Vertex AI 每分鐘請求／Token 配額上限。)*
 
 > [!WARNING]
-> **帳單與抵用規則免責提醒（請自行承擔風險）**：Google 隨時可能無預警修改促銷抵用金條款、Free Tier 免費額度或調整某個 MaaS 模型的帳單 SKU 分類——**哪天某個模型突然改成不支援折抵，超出的費用就得自己看著辦（會直接刷你綁定的信用卡）！** 強烈建議部署後先跑一筆極小額測試、隔天進 **GCP Console → Billing → Reports** 確認有成功扣抵 Credits，並**務必手動到「帳單（Billing）→ 預算與快訊（Budgets & alerts）」設定多段金額告警（例如 $1、$5、$10）**，第一時間掌握扣款異常！
+> **帳單與抵用規則免責提醒（請自行承擔風險）**：Google 隨時可能無預警修改促銷抵用金條款、Free Tier 免費額度或調整某個 MaaS 模型的帳單 SKU 分類——**哪天某個模型突然改成不支援折抵，超出的費用就得自己看著辦（會直接刷你綁定的信用卡）！** 強烈建議部署後先跑一筆極小額測試、隔天進 **GCP Console → Billing → Reports** 確認有成功扣抵 Credits，並**務必手動完成上述「帳單（Billing）→ 預算與快訊（Budgets & alerts）」雙軌告警設定**，第一時間掌握扣款異常！
 
 ---
 
