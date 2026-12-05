@@ -275,8 +275,13 @@ resolve_initial_api_key() {
 }
 
 get_mounted_secret_version() {
-  local svc_json
-  svc_json="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json 2>/dev/null || true)"
+  local json_file="${1:-}"
+  local svc_json=""
+  if [[ -n "${json_file}" && -s "${json_file}" ]]; then
+    svc_json="$(cat "${json_file}")"
+  else
+    svc_json="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json 2>/dev/null || true)"
+  fi
   if [[ -z "${svc_json}" ]]; then
     printf 'latest'
     return 0
@@ -730,8 +735,17 @@ elif [[ "${ROTATE_KEY}" == "true" ]]; then
   fi
   ok "New API key version ${SECRET_VERSION} staged in Secret Manager."
 else
-  SECRET_VERSION="$(get_latest_secret_version)"
-  ok "Secret '${SECRET_NAME}' already exists — pinning active version ${SECRET_VERSION} (pass --rotate-key to regenerate)."
+  MOUNTED_VER=""
+  if [[ "${SERVICE_EXISTS}" == "true" ]]; then
+    MOUNTED_VER="$(get_mounted_secret_version "${TMP_EXISTING_JSON}")"
+  fi
+  if [[ -n "${MOUNTED_VER}" && "${MOUNTED_VER}" != "latest" ]] && \
+     [[ "$(gcloud secrets versions describe "${MOUNTED_VER}" --secret="${SECRET_NAME}" --project="${PROJECT_ID}" --format="value(state)" 2>/dev/null || true)" == "ENABLED" ]]; then
+    SECRET_VERSION="${MOUNTED_VER}"
+  else
+    SECRET_VERSION="$(get_latest_secret_version)"
+  fi
+  ok "Secret '${SECRET_NAME}' already exists — keeping active version ${SECRET_VERSION} (pass --rotate-key to regenerate)."
 fi
 
 info "Granting Secret Manager read access to ${SA_EMAIL}..."
