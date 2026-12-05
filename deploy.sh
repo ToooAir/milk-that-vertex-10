@@ -986,3 +986,5 @@ echo "  Update aliases : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} 
 echo "  Rotate API key : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --rotate-key"
 echo "  Full teardown  : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --teardown"
 echo ""
+warn "Billing Reminder: Google may change credit/SKU rules anytime — manually set Budgets & Alerts in GCP Billing (e.g. \$1 / \$5 / \$10)!"
+echo ""

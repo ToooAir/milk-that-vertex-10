@@ -171,6 +171,9 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
      - **Excluded (3P Cloud Marketplace) ❌**: Models or SaaS offerings that require subscribing to an external vendor license/contract through **Google Cloud Marketplace** are billed as third-party charges and cannot use promotional credits.
    - **Spend Protection**: Because Cloud Run is internet-reachable (`--max-instances=3`), set a **$5 GCP Billing Budget alert**, consider setting a per-minute token quota override in **IAM & Admin -> Quotas** for Vertex AI, and enable `--strict-models` if storing your API key in cloud-synced editors like Cursor.
 
+> [!WARNING]
+> **Billing Policy Disclaimer (Use at Your Own Risk)**: Google Cloud may modify promotional credit terms, Free Tier limits, or Model Garden MaaS SKU classifications at any time without prior notice. If a model stops qualifying for credit coverage one day, **your linked payment method will be charged directly**. Always run a tiny test first, check **GCP Console -> Billing -> Reports** (confirm the *Credits* deduction column applies), and **manually configure Budgets & Alerts in GCP Billing** (e.g., at $1, $5, and $10) so you are notified immediately of unexpected spend!
+
 ---
 
 ## Manual Step-by-Step Reference
