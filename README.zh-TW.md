@@ -48,8 +48,8 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 
 `deploy.sh` 已針對各種 `gcloud` 環境設計防呆與冪等性（可重複執行不報錯）：
 - 自動偵測 **Google Cloud Shell** 或本機終端機環境、檢查 `gcloud` 登入狀態與專案是否已綁定帳單（Billing）。
-- 若重複部署，自動沿用既有 Service Account 與 Secret Manager 金鑰（**不會每次重跑都多塞一個 Secret 版本吃掉 6 版免費上限**）。
-- 自動產生暫存 YAML 環境變數檔（`--env-vars-file`），自訂別名就算包含逗號、分號、`@區域` 或 JSON 也不會炸指令。
+- 若重複部署，自動保留雲端既有的 `MODEL_ALIASES`，並沿用既有 Service Account 與 Secret 金鑰（**不會每次重跑都多塞一個 Secret 版本吃掉 6 版免費上限**）。
+- 只對當前腳本執行環境指定專案（不汙染本機全域 `gcloud config`），並自動產生暫存 YAML 環境變數檔（`--env-vars-file`），自訂別名就算包含逗號、分號、`@區域` 或 JSON 也不會炸指令。
 
 ### 方式 A：免裝任何工具，直接用 GCP Cloud Shell（最推薦）
 
@@ -76,10 +76,12 @@ gcloud auth login
 # -p, --project ID        指定 GCP Project ID（未填則自動抓取 gcloud 當前專案或互動詢問）
 # -r, --region REGION     指定 Cloud Run 區域（預設 us-central1，最省錢 100% Free Tier）
 # -l, --location LOC      指定 Vertex AI 端點區域（預設 global）
-# -a, --aliases STR       自訂模型別名對應字串
+# -a, --aliases STR       自訂模型別名對應字串（未指定時重跑腳本會自動保留雲端既有別名）
+#     --clear-aliases     清空自訂別名，恢復為內建預設清單
 #     --update-env-only   秒級更新環境變數與模型別名（免重編 Docker、零 Cloud Build 消耗）
-#     --rotate-key        重新產生 API Key 並自動銷毀舊版本（保護 Secret Manager 6 版免費上限）
+#     --rotate-key        3 秒換發新 API Key 並自動銷毀舊版本（免重編 Docker、保護 6 版免費上限）
 #     --show-key          從 Secret Manager 讀取並印出目前的固定 API Key
+#     --teardown          一鍵完整退場（清除 Cloud Run、Secret、映像檔與專屬 Service Accounts）
 ```
 
 ---

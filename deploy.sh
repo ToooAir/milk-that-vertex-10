@@ -21,26 +21,54 @@ err()   { printf "${RED}[ERR]${NC}  %s\n" "$*" >&2; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-TMP_ENV_FILE=""
+# Portable temp directory cleanup (XXXXXX at end works on both macOS BSD & Linux GNU mktemp)
+TMP_DIR=""
 cleanup_tmp() {
-  if [[ -n "${TMP_ENV_FILE}" && -f "${TMP_ENV_FILE}" ]]; then
-    rm -f "${TMP_ENV_FILE}"
+  if [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]]; then
+    rm -rf "${TMP_DIR}"
   fi
 }
 trap cleanup_tmp EXIT
 
-# Load local .env if present (without overriding already-exported env vars)
+# Track whether MODEL_ALIASES was explicitly provided via env/.env/CLI
+ALIASES_EXPLICIT=false
+if [[ -n "${MODEL_ALIASES+x}" ]]; then
+  ALIASES_EXPLICIT=true
+fi
+
+# Crash-proof .env loader (handles missing EOF newline, CRLF, 'export ', quotes, inline comments)
+trim_ws() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "${s}"
+}
+
 if [[ -f ".env" ]]; then
   info "Loading defaults from local .env file..."
-  while IFS='=' read -r k v; do
-    [[ -z "${k}" || "${k}" =~ ^[[:space:]]*# ]] && continue
-    k="$(echo "${k}" | xargs)"
-    if [[ -z "${!k:-}" ]]; then
-      v="${v%\"}"
-      v="${v#\"}"
-      v="${v%\'}"
-      v="${v#\'}"
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    trimmed="$(trim_ws "${line}")"
+    [[ -z "${trimmed}" || "${trimmed}" == \#* ]] && continue
+    if [[ "${trimmed}" =~ ^export[[:space:]]+(.*)$ ]]; then
+      trimmed="${BASH_REMATCH[1]}"
+    fi
+    [[ "${trimmed}" == *=* ]] || continue
+    k="$(trim_ws "${trimmed%%=*}")"
+    v="$(trim_ws "${trimmed#*=}")"
+    # Validate shell identifier before indirect expansion '${!k:-}'
+    [[ "${k}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    if [[ -z "${!k+x}" ]]; then
+      if [[ "${v}" =~ ^\"(.*)\"$ ]]; then
+        v="${BASH_REMATCH[1]}"
+      elif [[ "${v}" =~ ^\'(.*)\'$ ]]; then
+        v="${BASH_REMATCH[1]}"
+      else
+        # Strip unquoted inline comments (e.g. FOO=bar # comment)
+        v="$(trim_ws "${v%%[[:space:]]#*}")"
+      fi
       export "${k}=${v}"
+      [[ "${k}" == "MODEL_ALIASES" ]] && ALIASES_EXPLICIT=true
     fi
   done < ".env"
 fi
@@ -59,7 +87,10 @@ MODEL_ALIASES="${MODEL_ALIASES:-}"
 DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES:-false}"
 
 ROTATE_KEY=false
+FORCE_REBUILD=false
 UPDATE_ENV_ONLY=false
+CLEAR_ALIASES=false
+TEARDOWN=false
 AUTO_YES=false
 SHOW_EXISTING_KEY=false
 
@@ -73,24 +104,38 @@ Options:
   -l, --location LOC        Default Vertex AI endpoint location (default: global)
   -s, --service NAME        Cloud Run service name (default: vertex-openai-proxy)
   -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;claude=anthropic/...@us-east5"
+      --clear-aliases       Clear custom MODEL_ALIASES and revert to built-in defaults
       --update-env-only     Fast-update env vars / MODEL_ALIASES without rebuilding image
-      --rotate-key          Generate a new API key version (destroys old versions to stay <=6 free)
+      --rotate-key          Generate a new API key (fast 3s update if deployed; destroys old versions)
+      --rebuild             Force full Docker rebuild when combined with --rotate-key
       --show-key            Read and print existing API key from Secret Manager
-  -y, --yes                 Non-interactive mode (skip confirmation prompt)
+      --teardown            Delete all proxy resources (Cloud Run, Secret, Image, SAs) cleanly
+  -y, --yes                 Non-interactive mode (skip confirmation prompts)
   -h, --help                Show this help message
 EOF
 }
 
+require_arg() {
+  if [[ $# -lt 2 ]]; then
+    err "Option '$1' requires a value."
+    usage
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -p|--project)         PROJECT_ID="$2"; shift 2 ;;
-    -r|--region)          REGION="$2"; shift 2 ;;
-    -l|--location)        GCP_LOCATION="$2"; shift 2 ;;
-    -s|--service)         SERVICE_NAME="$2"; shift 2 ;;
-    -a|--aliases)         MODEL_ALIASES="$2"; shift 2 ;;
+    -p|--project)         require_arg "$@"; PROJECT_ID="$2"; shift 2 ;;
+    -r|--region)          require_arg "$@"; REGION="$2"; shift 2 ;;
+    -l|--location)        require_arg "$@"; GCP_LOCATION="$2"; shift 2 ;;
+    -s|--service)         require_arg "$@"; SERVICE_NAME="$2"; shift 2 ;;
+    -a|--aliases)         require_arg "$@"; MODEL_ALIASES="$2"; ALIASES_EXPLICIT=true; shift 2 ;;
+    --clear-aliases)      MODEL_ALIASES=""; ALIASES_EXPLICIT=true; CLEAR_ALIASES=true; shift ;;
     --update-env-only)    UPDATE_ENV_ONLY=true; shift ;;
     --rotate-key)         ROTATE_KEY=true; shift ;;
+    --rebuild)            FORCE_REBUILD=true; shift ;;
     --show-key)           SHOW_EXISTING_KEY=true; shift ;;
+    --teardown)           TEARDOWN=true; shift ;;
     -y|--yes)             AUTO_YES=true; shift ;;
     -h|--help)            usage; exit 0 ;;
     *) err "Unknown option: $1"; usage; exit 1 ;;
@@ -120,7 +165,6 @@ if [[ "${CLOUD_SHELL:-false}" == "true" ]]; then
   ok "Detected Google Cloud Shell environment."
 fi
 
-# Check active gcloud authentication
 ACTIVE_ACCOUNT="$(gcloud auth list --filter="status:ACTIVE" --format="value(account)" 2>/dev/null | head -n 1 || true)"
 if [[ -z "${ACTIVE_ACCOUNT}" ]]; then
   warn "No active gcloud account found."
@@ -136,7 +180,7 @@ fi
 ok "Authenticated as: ${ACTIVE_ACCOUNT}"
 
 # ------------------------------------------------------------------------------
-# 2. Resolve & verify GCP Project ID + Billing status
+# 2. Resolve & verify GCP Project ID (process-scoped; never mutates global gcloud config!)
 # ------------------------------------------------------------------------------
 if [[ -z "${PROJECT_ID}" ]]; then
   DETECTED_PROJECT="$(gcloud config get-value project 2>/dev/null || true)"
@@ -163,11 +207,16 @@ if ! gcloud projects describe "${PROJECT_ID}" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Scope project strictly to this script process (leaves user's global gcloud config untouched)
+export CLOUDSDK_CORE_PROJECT="${PROJECT_ID}"
+
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 BUILD_SA_EMAIL="${BUILD_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
-# Shortcut if user only wants to view the existing API key
-if [[ "${SHOW_EXISTING_KEY}" == "true" && "${UPDATE_ENV_ONLY}" == "false" && "${ROTATE_KEY}" == "false" ]]; then
+# ------------------------------------------------------------------------------
+# Optional Shortcut A: --show-key
+# ------------------------------------------------------------------------------
+if [[ "${SHOW_EXISTING_KEY}" == "true" && "${UPDATE_ENV_ONLY}" == "false" && "${ROTATE_KEY}" == "false" && "${TEARDOWN}" == "false" ]]; then
   EXISTING_KEY="$(gcloud secrets versions access latest --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
   if [[ -n "${EXISTING_KEY}" ]]; then
     echo -e "${BOLD}Current Proxy API Key (${SECRET_NAME}):${NC} ${EXISTING_KEY}"
@@ -175,6 +224,125 @@ if [[ "${SHOW_EXISTING_KEY}" == "true" && "${UPDATE_ENV_ONLY}" == "false" && "${
   else
     err "Secret '${SECRET_NAME}' not found or inaccessible in project '${PROJECT_ID}'."
     exit 1
+  fi
+fi
+
+# ------------------------------------------------------------------------------
+# Optional Shortcut B: --teardown (cleanly removes all deployed resources)
+# ------------------------------------------------------------------------------
+if [[ "${TEARDOWN}" == "true" ]]; then
+  echo ""
+  warn "Teardown will permanently delete the following resources in '${PROJECT_ID}':"
+  echo "  - Cloud Run Service  : ${SERVICE_NAME} (${REGION})"
+  echo "  - Secret Manager Key : ${SECRET_NAME} (all versions)"
+  echo "  - Container Images   : ${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}"
+  echo "  - Service Accounts   : ${SA_EMAIL}, ${BUILD_SA_EMAIL} (+ IAM bindings)"
+  echo ""
+  if [[ "${AUTO_YES}" == "false" ]]; then
+    if [[ ! -t 0 ]]; then
+      err "Non-interactive '--teardown' requires '--yes'."
+      exit 1
+    fi
+    read -r -p "Are you sure you want to delete these resources? [y/N] " CONFIRM_TD
+    if [[ ! "${CONFIRM_TD:-N}" =~ ^[Yy]$ ]]; then
+      info "Teardown cancelled."
+      exit 0
+    fi
+  fi
+
+  info "Deleting Cloud Run service '${SERVICE_NAME}'..."
+  gcloud run services delete "${SERVICE_NAME}" --region "${REGION}" --project "${PROJECT_ID}" --quiet 2>/dev/null || warn "Service '${SERVICE_NAME}' already absent."
+
+  info "Deleting Secret '${SECRET_NAME}'..."
+  gcloud secrets delete "${SECRET_NAME}" --project "${PROJECT_ID}" --quiet 2>/dev/null || warn "Secret '${SECRET_NAME}' already absent."
+
+  info "Deleting container image package from Artifact Registry..."
+  gcloud artifacts docker images delete "${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}" --delete-tags --quiet 2>/dev/null || warn "Image package already absent."
+
+  info "Removing project IAM bindings & Service Accounts..."
+  gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${SA_EMAIL}" --role="roles/aiplatform.user" --condition=None --quiet >/dev/null 2>&1 || true
+  gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${BUILD_SA_EMAIL}" --role="roles/run.builder" --condition=None --quiet >/dev/null 2>&1 || true
+  gcloud iam service-accounts delete "${SA_EMAIL}" --project "${PROJECT_ID}" --quiet 2>/dev/null || true
+  gcloud iam service-accounts delete "${BUILD_SA_EMAIL}" --project "${PROJECT_ID}" --quiet 2>/dev/null || true
+
+  ok "Teardown complete! Zero proxy resources remain."
+  info "Optional: If you have no other Cloud Run services in '${REGION}', you can also remove the source staging bucket:"
+  echo "  gcloud storage rm -r gs://run-sources-${PROJECT_ID}-${REGION}"
+  exit 0
+fi
+
+# ------------------------------------------------------------------------------
+# Helper functions: secret generation, rotation, env file creation, verification
+# ------------------------------------------------------------------------------
+generate_random_key() {
+  if command -v openssl >/dev/null 2>&1; then
+    echo "sk-vertex-$(openssl rand -hex 24)"
+  else
+    python3 -c 'import secrets; print("sk-vertex-" + secrets.token_hex(24))'
+  fi
+}
+
+rotate_secret_versions() {
+  local new_key="$1"
+  info "Adding new API key version to Secret Manager ('${SECRET_NAME}')..."
+  printf "%s" "${new_key}" | gcloud secrets versions add "${SECRET_NAME}" \
+    --project "${PROJECT_ID}" \
+    --data-file=- \
+    --quiet
+  # Destroy older active versions beyond the latest 2 so user never hits >6 versions ($0.06/mo)
+  local old_versions
+  old_versions="$(gcloud secrets versions list "${SECRET_NAME}" --project "${PROJECT_ID}" --filter="state!=DESTROYED" --sort-by="~createTime" --format="value(name)" | tail -n +3 || true)"
+  for ver in ${old_versions}; do
+    info "Destroying old secret version ${ver} to stay strictly inside 6-version Free Tier..."
+    gcloud secrets versions destroy "${ver}" --secret="${SECRET_NAME}" --project "${PROJECT_ID}" --quiet >/dev/null || true
+  done
+}
+
+verify_endpoints() {
+  local url="$1"
+  local api_key="${2:-}"
+  if ! command -v curl >/dev/null 2>&1; then
+    return 0
+  fi
+  if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
+    ok "Health check passed (${url}/healthz -> 200 OK)."
+  else
+    warn "Health check '${url}/healthz' did not return 200 yet."
+  fi
+  if [[ -z "${api_key}" ]]; then
+    api_key="$(gcloud secrets versions access latest --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
+  fi
+  if [[ -n "${api_key}" ]]; then
+    if curl -fsS -H "Authorization: Bearer ${api_key}" "${url}/v1/models" >/dev/null 2>&1; then
+      ok "Authenticated check passed (${url}/v1/models -> 200 OK)."
+    else
+      warn "'${url}/v1/models' check failed — verify Secret Manager key or service logs."
+    fi
+  fi
+}
+
+# Check if Cloud Run service already exists & preserve existing MODEL_ALIASES if not overridden
+SERVICE_EXISTS=false
+EXISTING_SERVICE_JSON="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json 2>/dev/null || true)"
+if [[ -n "${EXISTING_SERVICE_JSON}" ]]; then
+  SERVICE_EXISTS=true
+  if [[ "${ALIASES_EXPLICIT}" == "false" ]]; then
+    PRESERVED_ALIASES="$(printf '%s' "${EXISTING_SERVICE_JSON}" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    envs = data["spec"]["template"]["spec"]["containers"][0].get("env", [])
+    for item in envs:
+        if item.get("name") == "MODEL_ALIASES" and "value" in item:
+            print(item["value"], end="")
+            break
+except Exception:
+    pass
+')"
+    if [[ -n "${PRESERVED_ALIASES}" ]]; then
+      MODEL_ALIASES="${PRESERVED_ALIASES}"
+      info "Preserving existing Cloud Run MODEL_ALIASES (pass -a to change or --clear-aliases to reset)."
+    fi
   fi
 fi
 
@@ -197,6 +365,19 @@ case "${REGION}" in
     ;;
 esac
 
+# Determine execution mode
+FAST_KEY_ROTATE_ONLY=false
+if [[ "${ROTATE_KEY}" == "true" && "${SERVICE_EXISTS}" == "true" && "${FORCE_REBUILD}" == "false" && "${UPDATE_ENV_ONLY}" == "false" ]]; then
+  FAST_KEY_ROTATE_ONLY=true
+fi
+
+MODE_DESC="Full Build & Deploy"
+if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
+  MODE_DESC="Fast Env Update (Zero Cloud Build)"
+elif [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
+  MODE_DESC="Fast API Key Rotation (Zero Cloud Build)"
+fi
+
 echo ""
 echo "Deployment Summary:"
 echo "  Project ID       : ${PROJECT_ID}"
@@ -206,12 +387,16 @@ echo "  Service Name     : ${SERVICE_NAME}"
 echo "  Runtime SA       : ${SA_EMAIL}"
 echo "  Build SA         : ${BUILD_SA_EMAIL}"
 echo "  Secret Name      : ${SECRET_NAME}"
-echo "  Custom Aliases   : ${MODEL_ALIASES:-<built-in defaults>}"
-echo "  Mode             : $([[ "${UPDATE_ENV_ONLY}" == "true" ]] && echo "Fast Env Update (No Rebuild)" || echo "Full Build & Deploy")"
+if [[ "${CLEAR_ALIASES}" == "true" ]]; then
+  echo "  Custom Aliases   : <clearing to built-in defaults>"
+else
+  echo "  Custom Aliases   : ${MODEL_ALIASES:-<built-in defaults>}"
+fi
+echo "  Mode             : ${MODE_DESC}"
 echo ""
 
 if [[ "${AUTO_YES}" == "false" && -t 0 ]]; then
-  read -r -p "Proceed with deployment? [Y/n] " CONFIRM
+  read -r -p "Proceed? [Y/n] " CONFIRM
   CONFIRM="${CONFIRM:-Y}"
   if [[ ! "${CONFIRM}" =~ ^[Yy]$ ]]; then
     info "Aborted by user."
@@ -219,11 +404,9 @@ if [[ "${AUTO_YES}" == "false" && -t 0 ]]; then
   fi
 fi
 
-gcloud config set project "${PROJECT_ID}" >/dev/null
-
-# Generate temporary YAML file for --env-vars-file via Python json.dumps
-# (100% immune to commas, semicolons, @location, quotes, or JSON strings!)
-TMP_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/vertex-proxy-env.XXXXXX.yaml")"
+# Generate temporary YAML file inside portable mktemp -d directory
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vertex-proxy.XXXXXX")"
+TMP_ENV_FILE="${TMP_DIR}/env.yaml"
 GCP_PROJECT_ID="${PROJECT_ID}" \
 GCP_LOCATION="${GCP_LOCATION}" \
 UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT}" \
@@ -246,16 +429,68 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
         f.write(f"{k}: {json.dumps(str(v))}\n")
 PYEOF
 
-# Fast path: only update environment variables on an existing Cloud Run service
+# ------------------------------------------------------------------------------
+# Fast Path 1: --update-env-only (and optional --rotate-key together, zero rebuild!)
+# ------------------------------------------------------------------------------
 if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
-  info "Updating environment variables on '${SERVICE_NAME}' (zero Cloud Build / zero new image)..."
+  if [[ "${SERVICE_EXISTS}" == "false" ]]; then
+    err "Service '${SERVICE_NAME}' does not exist yet in '${REGION}'. Run full './deploy.sh' first."
+    exit 1
+  fi
+  GENERATED_KEY=""
+  UPDATE_EXTRA_ARGS=()
+  if [[ "${ROTATE_KEY}" == "true" ]]; then
+    GENERATED_KEY="$(generate_random_key)"
+    rotate_secret_versions "${GENERATED_KEY}"
+    UPDATE_EXTRA_ARGS+=(--update-secrets "PROXY_API_KEY=${SECRET_NAME}:latest")
+  fi
+  info "Updating environment configuration on '${SERVICE_NAME}' (zero Cloud Build)..."
   gcloud run services update "${SERVICE_NAME}" \
     --project "${PROJECT_ID}" \
     --region "${REGION}" \
     --env-vars-file "${TMP_ENV_FILE}" \
+    "${UPDATE_EXTRA_ARGS[@]}" \
     --quiet
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
+  verify_endpoints "${SERVICE_URL}" "${GENERATED_KEY}"
   ok "Updated '${SERVICE_NAME}' in seconds! URL: ${SERVICE_URL}"
+  [[ -n "${GENERATED_KEY}" ]] && echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
+  exit 0
+fi
+
+# ------------------------------------------------------------------------------
+# Fast Path 2: --rotate-key on an already-deployed service (zero rebuild!)
+# ------------------------------------------------------------------------------
+if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
+  GENERATED_KEY="$(generate_random_key)"
+  if ! gcloud secrets describe "${SECRET_NAME}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
+    printf "%s" "${GENERATED_KEY}" | gcloud secrets create "${SECRET_NAME}" \
+      --project "${PROJECT_ID}" \
+      --data-file=- \
+      --replication-policy="automatic" \
+      --quiet
+  else
+    rotate_secret_versions "${GENERATED_KEY}"
+  fi
+  gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
+    --project "${PROJECT_ID}" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/secretmanager.secretAccessor" \
+    --condition=None \
+    --quiet >/dev/null
+  info "Refreshing Cloud Run revision to load new secret version immediately (zero Cloud Build)..."
+  gcloud run services update "${SERVICE_NAME}" \
+    --project "${PROJECT_ID}" \
+    --region "${REGION}" \
+    --env-vars-file "${TMP_ENV_FILE}" \
+    --update-secrets "PROXY_API_KEY=${SECRET_NAME}:latest" \
+    --quiet
+  SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
+  verify_endpoints "${SERVICE_URL}" "${GENERATED_KEY}"
+  echo ""
+  ok "API key rotated in seconds (pass '--rebuild' if you also changed source code)!"
+  echo -e "  ${BOLD}Base URL    :${NC} ${SERVICE_URL}/v1"
+  echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
   exit 0
 fi
 
@@ -324,14 +559,6 @@ ok "Runtime & Build Service Account IAM roles configured."
 # ------------------------------------------------------------------------------
 # 5. Create or reuse Secret Manager API key (protects 6-version Free Tier cap!)
 # ------------------------------------------------------------------------------
-generate_random_key() {
-  if command -v openssl >/dev/null 2>&1; then
-    echo "sk-vertex-$(openssl rand -hex 24)"
-  else
-    python3 -c 'import secrets; print("sk-vertex-" + secrets.token_hex(24))'
-  fi
-}
-
 GENERATED_KEY=""
 if ! gcloud secrets describe "${SECRET_NAME}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
   GENERATED_KEY="${PROXY_API_KEY:-$(generate_random_key)}"
@@ -344,17 +571,7 @@ if ! gcloud secrets describe "${SECRET_NAME}" --project "${PROJECT_ID}" >/dev/nu
   ok "Secret '${SECRET_NAME}' created (1 of 6 Free-Tier active versions used)."
 elif [[ "${ROTATE_KEY}" == "true" ]]; then
   GENERATED_KEY="$(generate_random_key)"
-  info "Rotating API key: adding new version to '${SECRET_NAME}'..."
-  printf "%s" "${GENERATED_KEY}" | gcloud secrets versions add "${SECRET_NAME}" \
-    --project "${PROJECT_ID}" \
-    --data-file=- \
-    --quiet
-  # Destroy older active versions beyond the latest 2 so user never hits >6 versions ($0.06/mo)
-  OLD_VERSIONS="$(gcloud secrets versions list "${SECRET_NAME}" --project "${PROJECT_ID}" --filter="state!=DESTROYED" --sort-by="~createTime" --format="value(name)" | tail -n +3 || true)"
-  for ver in ${OLD_VERSIONS}; do
-    info "Destroying old secret version ${ver} to stay strictly inside 6-version Free Tier..."
-    gcloud secrets versions destroy "${ver}" --secret="${SECRET_NAME}" --project "${PROJECT_ID}" --quiet >/dev/null || true
-  done
+  rotate_secret_versions "${GENERATED_KEY}"
   ok "API key rotated and old versions cleaned up."
 else
   ok "Secret '${SECRET_NAME}' already exists — reusing latest version (pass --rotate-key to regenerate)."
@@ -369,7 +586,28 @@ gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
   --quiet >/dev/null
 
 # ------------------------------------------------------------------------------
-# 6. Deploy lightweight proxy container to Cloud Run (strictly Free Tier flags)
+# 6. Pre-create Artifact Registry repo & apply 2-image cleanup policy BEFORE build!
+# ------------------------------------------------------------------------------
+if ! gcloud artifacts repositories describe cloud-run-source-deploy --location "${REGION}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
+  info "Pre-creating Artifact Registry repository 'cloud-run-source-deploy' (${REGION})..."
+  gcloud artifacts repositories create cloud-run-source-deploy \
+    --project "${PROJECT_ID}" \
+    --repository-format=docker \
+    --location "${REGION}" \
+    --description="Cloud Run source deployments Docker repository" \
+    --quiet
+fi
+
+info "Applying Artifact Registry cleanup policy (keep latest 2 images, auto-delete older)..."
+gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+  --project "${PROJECT_ID}" \
+  --location "${REGION}" \
+  --policy "${SCRIPT_DIR}/ar-cleanup-policy.json" \
+  --quiet >/dev/null
+ok "Artifact Registry cleanup policy active (protects 0.5 GB Free Tier before build starts)."
+
+# ------------------------------------------------------------------------------
+# 7. Deploy lightweight proxy container to Cloud Run (strictly Free Tier flags)
 # ------------------------------------------------------------------------------
 info "Building & deploying '${SERVICE_NAME}' to Cloud Run (${REGION})..."
 DEPLOY_ARGS=(
@@ -410,26 +648,9 @@ SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJE
 ok "Cloud Run service deployed: ${SERVICE_URL}"
 
 # ------------------------------------------------------------------------------
-# 7. Apply Artifact Registry cleanup policy (stay under 0.5 GB Free Tier!)
+# 8. End-to-end health + authenticated /v1/models check & summary
 # ------------------------------------------------------------------------------
-if gcloud artifacts repositories describe cloud-run-source-deploy --location "${REGION}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
-  info "Applying Artifact Registry cleanup policy (keep latest 2 images, auto-delete older)..."
-  gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-    --project "${PROJECT_ID}" \
-    --location "${REGION}" \
-    --policy "${SCRIPT_DIR}/ar-cleanup-policy.json" \
-    --quiet >/dev/null
-  ok "Artifact Registry cleanup policy active (protects 0.5 GB Free Tier)."
-fi
-
-# ------------------------------------------------------------------------------
-# 8. Quick health check & ready-to-paste summary
-# ------------------------------------------------------------------------------
-if command -v curl >/dev/null 2>&1; then
-  if curl -fsS "${SERVICE_URL}/healthz" >/dev/null 2>&1; then
-    ok "Health check passed (${SERVICE_URL}/healthz -> 200 OK)."
-  fi
-fi
+verify_endpoints "${SERVICE_URL}" "${GENERATED_KEY}"
 
 echo ""
 echo -e "${GREEN}============================================================${NC}"
@@ -453,6 +674,8 @@ echo "    -H \"Authorization: Bearer \${MY_PROXY_KEY:-YOUR_API_KEY}\" \\"
 echo "    -H \"Content-Type: application/json\" \\"
 echo "    -d '{\"model\":\"gemini-3.8-flash\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Say hi in one sentence\"}]}'"
 echo ""
-echo "Tip: Want to change MODEL_ALIASES later without rebuilding Docker?"
-echo "  ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --update-env-only --aliases \"my-fast=google/gemini-2.5-flash\""
+echo "Useful day-2 commands (zero Docker rebuild):"
+echo "  Update aliases : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --update-env-only --aliases \"fast=google/gemini-2.5-flash\""
+echo "  Rotate API key : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --rotate-key"
+echo "  Full teardown  : ./deploy.sh --project ${PROJECT_ID} --region ${REGION} --teardown"
 echo ""

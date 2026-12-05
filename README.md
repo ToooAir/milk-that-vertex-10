@@ -67,6 +67,15 @@ gcloud auth login
 ./deploy.sh --project YOUR_GCP_PROJECT_ID
 ```
 
+Common day-2 operations:
+```bash
+./deploy.sh --show-key             # Print current API key from Secret Manager
+./deploy.sh --rotate-key           # Fast 3s key rotation (zero rebuild; auto-destroys old versions)
+./deploy.sh --update-env-only -a "ds=deepseek-ai/..."  # Fast 3s alias update
+./deploy.sh --clear-aliases --update-env-only          # Reset aliases back to built-in defaults
+./deploy.sh --teardown             # Cleanly delete Cloud Run, Secret, Image & SAs
+```
+
 ---
 
 ## Customizing Model Aliases via Environment Variables
