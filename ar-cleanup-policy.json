@@ -1,12 +1,19 @@
 [
   {
-    "name": "delete-old-images",
+    "name": "vertex-openai-proxy-delete-old",
     "action": { "type": "Delete" },
-    "condition": { "tagState": "ANY", "olderThan": "86400s" }
+    "condition": {
+      "packageNamePrefixes": ["vertex-openai-proxy"],
+      "tagState": "ANY",
+      "olderThan": "86400s"
+    }
   },
   {
-    "name": "keep-latest-2",
+    "name": "vertex-openai-proxy-keep-latest-2",
     "action": { "type": "Keep" },
-    "mostRecentVersions": { "keepCount": 2 }
+    "mostRecentVersions": {
+      "packageNamePrefixes": ["vertex-openai-proxy"],
+      "keepCount": 2
+    }
   }
 ]

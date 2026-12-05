@@ -18,15 +18,28 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("vertex-openai-proxy")
 
-PROJECT_ID = os.environ["GCP_PROJECT_ID"]
-DEFAULT_LOCATION = os.environ.get("GCP_LOCATION", "global").strip() or "global"
+# Strict allowlist for Vertex AI locations (prevents SSRF / token exfiltration via hostname injection)
+LOCATION_RE = re.compile(r"^(?:global|us|eu|[a-z]{2,20}-[a-z]{2,20}[0-9]{1,2})$")
+
+
+def validate_location(loc: str) -> str:
+    cleaned = loc.strip().lower()
+    if not LOCATION_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"Invalid Vertex AI location '{loc}'. Expected 'global', 'us', 'eu', or a GCP region like 'us-central1'."
+        )
+    return cleaned
+
+
+PROJECT_ID = os.environ["GCP_PROJECT_ID"].strip()
+DEFAULT_LOCATION = validate_location(os.environ.get("GCP_LOCATION", "global") or "global")
 PROXY_API_KEY = os.environ["PROXY_API_KEY"]
 READ_TIMEOUT = float(os.environ.get("UPSTREAM_READ_TIMEOUT", "600"))
 TOKEN_REFRESH_BUFFER = datetime.timedelta(minutes=5)
 
 
 def build_upstream_url(location: str) -> str:
-    loc = location.strip() or DEFAULT_LOCATION
+    loc = validate_location(location)
     if loc == "global":
         return (
             f"https://aiplatform.googleapis.com/v1/projects/{PROJECT_ID}"
@@ -38,7 +51,7 @@ def build_upstream_url(location: str) -> str:
     )
 
 
-# 預設短名稱對應表（可透過 MODEL_ALIASES 新增/覆寫，也支援 publisher/model@location 指定特定區域）
+# 預設短名稱對應表（可透過 MODEL_ALIASES 新增/覆寫；支援在環境變數內用 publisher/model@location 指定特定區域）
 DEFAULT_MODEL_ALIASES: dict[str, str] = {
     "deepseek-v4.1-flash": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
@@ -77,7 +90,8 @@ def parse_alias_env(raw: str) -> dict[str, str]:
     return aliases
 
 
-def load_model_aliases() -> dict[str, str]:
+def build_model_routes() -> dict[str, tuple[str, str]]:
+    """在啟動時解析並驗證所有別名的目標模型與區域；客戶端請求不可動態指定 @location。"""
     disable_defaults = os.environ.get("DISABLE_DEFAULT_ALIASES", "").strip().lower() in {
         "1",
         "true",
@@ -88,21 +102,33 @@ def load_model_aliases() -> dict[str, str]:
         raw = os.environ.get(env_name, "")
         if raw.strip():
             merged.update(parse_alias_env(raw))
-    return merged
+
+    routes: dict[str, tuple[str, str]] = {}
+    for alias, target in merged.items():
+        if "@" in target:
+            model_id, loc = target.rsplit("@", 1)
+            model_id = model_id.strip()
+            if not model_id:
+                raise ValueError(f"Empty model ID in alias '{alias}={target}'")
+            routes[alias] = (model_id, validate_location(loc))
+        else:
+            routes[alias] = (target.strip(), DEFAULT_LOCATION)
+    return routes
 
 
 def resolve_model_and_location(raw_model: str) -> tuple[str, str]:
-    """解析模型別名與可選的 @location 後綴（例如 anthropic/claude-sonnet-4-5@us-east5）。"""
-    mapped = MODEL_ALIASES.get(raw_model, raw_model)
-    if "@" in mapped:
-        model_id, loc = mapped.rsplit("@", 1)
-        if model_id.strip() and loc.strip():
-            return model_id.strip(), loc.strip()
-    return mapped, DEFAULT_LOCATION
+    """僅在命中伺服器端別名表時套用模型與區域轉換；未命中則一律走預設區域，封死客戶端 SSRF。"""
+    if raw_model in MODEL_ROUTES:
+        return MODEL_ROUTES[raw_model]
+    return raw_model, DEFAULT_LOCATION
 
 
-MODEL_ALIASES = load_model_aliases()
+MODEL_ROUTES = build_model_routes()
 token_lock = asyncio.Lock()
+
+
+class IAMAuthError(Exception):
+    """Raised when acquiring or refreshing the GCP OAuth access token fails."""
 
 
 def _needs_refresh(creds) -> bool:
@@ -122,29 +148,34 @@ async def get_access_token(app: FastAPI, force_refresh: bool = False) -> str:
     creds = getattr(app.state, "credentials", None)
     if not force_refresh and not _needs_refresh(creds):
         return creds.token
-    async with token_lock:
-        creds = getattr(app.state, "credentials", None)
-        if creds is None:
-            creds, _ = await asyncio.to_thread(
-                google.auth.default,
-                scopes=["https://www.googleapis.com/auth/cloud-platform"],
-            )
-            app.state.credentials = creds
-        if force_refresh or _needs_refresh(creds):
-            await asyncio.to_thread(creds.refresh, GoogleAuthRequest())
-    return creds.token
+    try:
+        async with token_lock:
+            creds = getattr(app.state, "credentials", None)
+            if creds is None:
+                creds, _ = await asyncio.to_thread(
+                    google.auth.default,
+                    scopes=["https://www.googleapis.com/auth/cloud-platform"],
+                )
+                app.state.credentials = creds
+            if force_refresh or _needs_refresh(creds):
+                await asyncio.to_thread(creds.refresh, GoogleAuthRequest())
+        return creds.token
+    except Exception as exc:
+        logger.exception("Failed to acquire/refresh GCP access token")
+        raise IAMAuthError(str(exc)) from exc
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(
-        "Starting proxy for project=%s default_location=%s aliases=%d",
+        "Starting proxy for project=%s default_location=%s aliases=%d read_timeout=%ss",
         PROJECT_ID,
         DEFAULT_LOCATION,
-        len(MODEL_ALIASES),
+        len(MODEL_ROUTES),
+        READ_TIMEOUT,
     )
     app.state.credentials = None
-    # 思考模型首字延遲較長，read timeout 預設拉長至 600 秒避免中途斷線重試導致重複扣款
+    # read timeout 控制思考等待與兩個 SSE chunk 之間的最大閒置秒數（預設 600 秒）
     app.state.client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=15.0, read=READ_TIMEOUT, write=60.0, pool=15.0),
         limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
@@ -162,18 +193,38 @@ app.add_middleware(
 )
 
 
+def openai_error_response(
+    status_code: int, message: str, err_type: str, err_code: str | int | None = None
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": {
+                "message": message,
+                "type": err_type,
+                "param": None,
+                "code": err_code if err_code is not None else status_code,
+            }
+        },
+    )
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
+    if exc.status_code == 401:
+        return openai_error_response(
+            401, str(exc.detail), "authentication_error", "invalid_api_key"
+        )
+    return openai_error_response(
+        exc.status_code, str(exc.detail), "invalid_request_error", exc.status_code
+    )
+
+
 def verify_api_key(request: Request) -> None:
     auth = request.headers.get("authorization", "")
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     if not token or not secrets.compare_digest(token, PROXY_API_KEY):
         raise HTTPException(status_code=401, detail="Invalid API key")
-
-
-def openai_error_response(status_code: int, message: str, err_type: str) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={"error": {"message": message, "type": err_type, "code": status_code}},
-    )
 
 
 @app.get("/healthz")
@@ -187,8 +238,8 @@ async def healthz():
 async def list_models(request: Request):
     verify_api_key(request)
     now = int(time.time())
-    clean_targets = [v.rsplit("@", 1)[0] if "@" in v else v for v in MODEL_ALIASES.values()]
-    model_ids = list(dict.fromkeys(list(MODEL_ALIASES.keys()) + clean_targets))
+    target_models = [model_id for model_id, _ in MODEL_ROUTES.values()]
+    model_ids = list(dict.fromkeys(list(MODEL_ROUTES.keys()) + target_models))
     return {
         "object": "list",
         "data": [
@@ -224,7 +275,10 @@ async def chat_completions(request: Request):
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="JSON payload must be an object")
 
-    raw_model = str(payload.get("model", ""))
+    raw_model = str(payload.get("model", "")).strip()
+    if not raw_model:
+        raise HTTPException(status_code=400, detail="Field 'model' is required")
+
     resolved_model, target_location = resolve_model_and_location(raw_model)
     payload["model"] = resolved_model
     upstream_url = build_upstream_url(target_location)
@@ -233,8 +287,7 @@ async def chat_completions(request: Request):
 
     try:
         access_token = await get_access_token(request.app)
-    except Exception as exc:
-        logger.exception("Failed to acquire GCP access token")
+    except IAMAuthError as exc:
         return openai_error_response(
             502, f"GCP IAM token refresh failed: {exc}", "iam_auth_error"
         )
@@ -253,6 +306,7 @@ async def chat_completions(request: Request):
             # 若恰逢權杖在網路傳輸瞬間過期收到 401，強制重刷一次權杖重試
             if upstream.status_code == 401:
                 await upstream.aclose()
+                upstream = None
                 access_token = await get_access_token(request.app, force_refresh=True)
                 headers["Authorization"] = f"Bearer {access_token}"
                 req = client.build_request("POST", upstream_url, json=payload, headers=headers)
@@ -261,12 +315,21 @@ async def chat_completions(request: Request):
             # 上游若回 400/403/404/429，必須直接還原狀態碼與錯誤內容，不可包成 SSE 200
             if upstream.status_code != 200:
                 error_body = await upstream.aread()
+                status_code = upstream.status_code
+                media_type = upstream.headers.get("content-type", "application/json")
                 await upstream.aclose()
+                upstream = None
                 return Response(
                     content=error_body,
-                    status_code=upstream.status_code,
-                    media_type=upstream.headers.get("content-type", "application/json"),
+                    status_code=status_code,
+                    media_type=media_type,
                 )
+        except IAMAuthError as exc:
+            if upstream is not None:
+                await upstream.aclose()
+            return openai_error_response(
+                502, f"GCP IAM token refresh failed: {exc}", "iam_auth_error"
+            )
         except httpx.TimeoutException as exc:
             if upstream is not None:
                 await upstream.aclose()
@@ -303,6 +366,10 @@ async def chat_completions(request: Request):
             access_token = await get_access_token(request.app, force_refresh=True)
             headers["Authorization"] = f"Bearer {access_token}"
             upstream = await client.post(upstream_url, json=payload, headers=headers)
+    except IAMAuthError as exc:
+        return openai_error_response(
+            502, f"GCP IAM token refresh failed: {exc}", "iam_auth_error"
+        )
     except httpx.TimeoutException as exc:
         return openai_error_response(
             504, f"Vertex AI upstream timed out: {exc}", "upstream_timeout"

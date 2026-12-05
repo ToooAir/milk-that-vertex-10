@@ -95,14 +95,14 @@ You never need to edit `main.py` or rebuild the Docker image just to add or rena
 
 ### Adding or Overriding Aliases (`MODEL_ALIASES`)
 
-`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats, plus optional `@location` suffixes for regional Model Garden endpoints (e.g. `@us-east5`, `@us-central1`):
+`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats, plus optional server-side `@location` suffixes for regional/multi-region OpenAI-compatible MaaS endpoints (`global`, `us`, `eu`, or regions like `us-east5`; client requests cannot inject `@location`):
 1. **Semicolon / comma / newline separated `alias=publisher/model[@location]` pairs** *(semicolons recommended)*:
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;claude=anthropic/claude-sonnet-4-5@us-east5
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;llama=meta/llama-4-maverick-17b-128e-instruct-maas@us-east5
    ```
 2. **JSON object**:
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "claude": "anthropic/claude-sonnet-4-5@us-east5"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "llama": "meta/llama-4-maverick-17b-128e-instruct-maas@us-east5"}
    ```
 
 Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases.
@@ -158,9 +158,9 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 3. **Forgetting `--cpu-throttling` (Instance-based vs. Request-based billing)**
    GCP Console's web UI often defaults new services to *Instance-based billing* (charging CPU while idle before scale-down). `deploy.sh` explicitly enforces `--cpu-throttling` for Request-based billing.
 4. **Skipping Artifact Registry image cleanup**
-   Every `gcloud run deploy --source .` leaves a ~150 MB image in `cloud-run-source-deploy`. Four deploys = 600 MB > 0.5 GB Free Tier. `deploy.sh` automatically applies `ar-cleanup-policy.json` (keeps latest 2). Also, never enable paid Container Vulnerability Scanning.
+   Every `gcloud run deploy --source .` leaves a ~150 MB image in `cloud-run-source-deploy`. Four deploys = 600 MB > 0.5 GB Free Tier. `deploy.sh` merges package-scoped cleanup rules (`packageNamePrefixes: ["vertex-openai-proxy"]`, keeps latest 2) while preserving any existing cleanup rules from your other Cloud Run services. Also, never enable paid Container Vulnerability Scanning.
 5. **Reasoning model timeouts causing double-billing**
-   DeepSeek / Pro reasoning models can think for >60s before emitting the first token on giant refactors. If Cloud Run or `httpx` times out early, your Coding Agent auto-retries and **bills you twice for the massive input prompt**. Both timeouts are set to `600s`.
+   DeepSeek / Pro reasoning models can think for >60s before emitting the first token, and massive refactors can stream for >10 minutes. Note that the two timeouts have distinct meanings: `UPSTREAM_READ_TIMEOUT` (`600s` default) bounds max idle silence between chunks/TTFB, while Cloud Run `--timeout` (`1800s` default, configurable up to `3600s`) bounds total wall-clock request duration so long streams aren't cut off mid-flight and retried (which would double-bill the input prompt).
 6. **Wrapping upstream `429` errors inside HTTP `200` SSE streams**
    Naive streaming proxies open `StreamingResponse` before checking upstream status, causing Coding Agents to hang instead of backing off on rate limits. `main.py` inspects `upstream.status_code != 200` *before* streaming and forwards raw error codes faithfully.
 7. **Third-party MaaS models & GCP Promotional Credit rules**

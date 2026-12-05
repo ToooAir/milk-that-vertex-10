@@ -30,11 +30,19 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
-# Track whether MODEL_ALIASES was explicitly provided via env/.env/CLI
+# Track which runtime settings were explicitly provided via shell env / .env / CLI flags
+# so re-runs and --update-env-only preserve all other existing Cloud Run env vars!
+LOCATION_EXPLICIT=false
 ALIASES_EXPLICIT=false
-if [[ -n "${MODEL_ALIASES+x}" ]]; then
-  ALIASES_EXPLICIT=true
-fi
+READ_TIMEOUT_EXPLICIT=false
+CLOUD_RUN_TIMEOUT_EXPLICIT=false
+DISABLE_DEFAULTS_EXPLICIT=false
+
+[[ -n "${GCP_LOCATION+x}" ]]            && LOCATION_EXPLICIT=true
+[[ -n "${MODEL_ALIASES+x}" ]]           && ALIASES_EXPLICIT=true
+[[ -n "${UPSTREAM_READ_TIMEOUT+x}" ]]   && READ_TIMEOUT_EXPLICIT=true
+[[ -n "${CLOUD_RUN_TIMEOUT+x}" ]]       && CLOUD_RUN_TIMEOUT_EXPLICIT=true
+[[ -n "${DISABLE_DEFAULT_ALIASES+x}" ]] && DISABLE_DEFAULTS_EXPLICIT=true
 
 # Crash-proof .env loader (handles missing EOF newline, CRLF, 'export ', quotes, inline comments)
 trim_ws() {
@@ -56,7 +64,6 @@ if [[ -f ".env" ]]; then
     [[ "${trimmed}" == *=* ]] || continue
     k="$(trim_ws "${trimmed%%=*}")"
     v="$(trim_ws "${trimmed#*=}")"
-    # Validate shell identifier before indirect expansion '${!k:-}'
     [[ "${k}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     if [[ -z "${!k+x}" ]]; then
       if [[ "${v}" =~ ^\"(.*)\"$ ]]; then
@@ -64,16 +71,21 @@ if [[ -f ".env" ]]; then
       elif [[ "${v}" =~ ^\'(.*)\'$ ]]; then
         v="${BASH_REMATCH[1]}"
       else
-        # Strip unquoted inline comments (e.g. FOO=bar # comment)
         v="$(trim_ws "${v%%[[:space:]]#*}")"
       fi
       export "${k}=${v}"
-      [[ "${k}" == "MODEL_ALIASES" ]] && ALIASES_EXPLICIT=true
+      case "${k}" in
+        GCP_LOCATION)            LOCATION_EXPLICIT=true ;;
+        MODEL_ALIASES)           ALIASES_EXPLICIT=true ;;
+        UPSTREAM_READ_TIMEOUT)   READ_TIMEOUT_EXPLICIT=true ;;
+        CLOUD_RUN_TIMEOUT)       CLOUD_RUN_TIMEOUT_EXPLICIT=true ;;
+        DISABLE_DEFAULT_ALIASES) DISABLE_DEFAULTS_EXPLICIT=true ;;
+      esac
     fi
   done < ".env"
 fi
 
-# Configurable defaults (override via env vars or CLI flags)
+# Configurable defaults (used on initial deploy or when explicitly overridden)
 PROJECT_ID="${PROJECT_ID:-${GCP_PROJECT_ID:-}}"
 REGION="${REGION:-us-central1}"
 GCP_LOCATION="${GCP_LOCATION:-global}"
@@ -83,6 +95,7 @@ BUILD_SA_NAME="${BUILD_SA_NAME:-vertex-proxy-build-sa}"
 SECRET_NAME="${SECRET_NAME:-vertex-proxy-key}"
 MAX_INSTANCES="${MAX_INSTANCES:-3}"
 UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT:-600}"
+CLOUD_RUN_TIMEOUT="${CLOUD_RUN_TIMEOUT:-1800}"
 MODEL_ALIASES="${MODEL_ALIASES:-}"
 DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES:-false}"
 
@@ -101,11 +114,13 @@ Usage: ./deploy.sh [OPTIONS]
 Options:
   -p, --project ID          GCP Project ID (auto-detected from gcloud if omitted)
   -r, --region REGION       Cloud Run region (default: us-central1 for 100% Free Tier)
-  -l, --location LOC        Default Vertex AI endpoint location (default: global)
+  -l, --location LOC        Default Vertex AI location: global, us, eu, or region (default: global)
   -s, --service NAME        Cloud Run service name (default: vertex-openai-proxy)
-  -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;claude=anthropic/...@us-east5"
+  -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;llama=meta/...@us-east5"
       --clear-aliases       Clear custom MODEL_ALIASES and revert to built-in defaults
-      --update-env-only     Fast-update env vars / MODEL_ALIASES without rebuilding image
+      --read-timeout SEC    Max idle seconds between upstream chunks / thinking TTFB (default: 600)
+      --timeout SEC         Cloud Run max total request wall-clock seconds, up to 3600 (default: 1800)
+      --update-env-only     Fast-update specified env vars without rebuilding image (preserves others)
       --rotate-key          Generate a new API key (fast 3s update if deployed; destroys old versions)
       --rebuild             Force full Docker rebuild when combined with --rotate-key
       --show-key            Read and print existing API key from Secret Manager
@@ -127,10 +142,12 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -p|--project)         require_arg "$@"; PROJECT_ID="$2"; shift 2 ;;
     -r|--region)          require_arg "$@"; REGION="$2"; shift 2 ;;
-    -l|--location)        require_arg "$@"; GCP_LOCATION="$2"; shift 2 ;;
+    -l|--location)        require_arg "$@"; GCP_LOCATION="$2"; LOCATION_EXPLICIT=true; shift 2 ;;
     -s|--service)         require_arg "$@"; SERVICE_NAME="$2"; shift 2 ;;
     -a|--aliases)         require_arg "$@"; MODEL_ALIASES="$2"; ALIASES_EXPLICIT=true; shift 2 ;;
     --clear-aliases)      MODEL_ALIASES=""; ALIASES_EXPLICIT=true; CLEAR_ALIASES=true; shift ;;
+    --read-timeout)       require_arg "$@"; UPSTREAM_READ_TIMEOUT="$2"; READ_TIMEOUT_EXPLICIT=true; shift 2 ;;
+    --timeout)            require_arg "$@"; CLOUD_RUN_TIMEOUT="$2"; CLOUD_RUN_TIMEOUT_EXPLICIT=true; shift 2 ;;
     --update-env-only)    UPDATE_ENV_ONLY=true; shift ;;
     --rotate-key)         ROTATE_KEY=true; shift ;;
     --rebuild)            FORCE_REBUILD=true; shift ;;
@@ -141,6 +158,23 @@ while [[ $# -gt 0 ]]; do
     *) err "Unknown option: $1"; usage; exit 1 ;;
   esac
 done
+
+# Validate location & timeout values up front before calling GCP APIs
+GCP_LOCATION="$(printf '%s' "${GCP_LOCATION}" | tr '[:upper:]' '[:lower:]')"
+if [[ ! "${GCP_LOCATION}" =~ ^(global|us|eu|[a-z]{2,20}-[a-z]{2,20}[0-9]{1,2})$ ]]; then
+  err "Invalid Vertex AI location '${GCP_LOCATION}'. Expected 'global', 'us', 'eu', or a region like 'us-central1'."
+  exit 1
+fi
+
+if [[ ! "${UPSTREAM_READ_TIMEOUT}" =~ ^[0-9]+$ ]] || (( UPSTREAM_READ_TIMEOUT < 1 )); then
+  err "--read-timeout must be a positive integer (got '${UPSTREAM_READ_TIMEOUT}')."
+  exit 1
+fi
+
+if [[ ! "${CLOUD_RUN_TIMEOUT}" =~ ^[0-9]+$ ]] || (( CLOUD_RUN_TIMEOUT < 1 || CLOUD_RUN_TIMEOUT > 3600 )); then
+  err "--timeout must be between 1 and 3600 seconds (got '${CLOUD_RUN_TIMEOUT}')."
+  exit 1
+fi
 
 echo -e "${BOLD}💸 Milk That Vertex \$10 — Free-Tier Proxy Deployer${NC}"
 echo "------------------------------------------------------------"
@@ -272,7 +306,7 @@ if [[ "${TEARDOWN}" == "true" ]]; then
 fi
 
 # ------------------------------------------------------------------------------
-# Helper functions: secret generation, rotation, env file creation, verification
+# Helper functions: secret generation, rotation, verification
 # ------------------------------------------------------------------------------
 generate_random_key() {
   if command -v openssl >/dev/null 2>&1; then
@@ -321,30 +355,95 @@ verify_endpoints() {
   fi
 }
 
-# Check if Cloud Run service already exists & preserve existing MODEL_ALIASES if not overridden
+# Check if Cloud Run service already exists & build merged runtime configuration
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vertex-proxy.XXXXXX")"
+TMP_ENV_FILE="${TMP_DIR}/env.yaml"
+TMP_EXISTING_JSON="${TMP_DIR}/existing-service.json"
+
 SERVICE_EXISTS=false
-EXISTING_SERVICE_JSON="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json 2>/dev/null || true)"
-if [[ -n "${EXISTING_SERVICE_JSON}" ]]; then
+if gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json > "${TMP_EXISTING_JSON}" 2>/dev/null && [[ -s "${TMP_EXISTING_JSON}" ]]; then
   SERVICE_EXISTS=true
-  if [[ "${ALIASES_EXPLICIT}" == "false" ]]; then
-    PRESERVED_ALIASES="$(printf '%s' "${EXISTING_SERVICE_JSON}" | python3 -c '
+  # Preserve existing Cloud Run timeoutSeconds unless explicitly overridden
+  if [[ "${CLOUD_RUN_TIMEOUT_EXPLICIT}" == "false" ]]; then
+    EXISTING_CR_TIMEOUT="$(python3 - "${TMP_EXISTING_JSON}" <<'PYEOF'
 import json, sys
 try:
-    data = json.load(sys.stdin)
-    envs = data["spec"]["template"]["spec"]["containers"][0].get("env", [])
-    for item in envs:
-        if item.get("name") == "MODEL_ALIASES" and "value" in item:
-            print(item["value"], end="")
-            break
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    t = data.get("spec", {}).get("template", {}).get("spec", {}).get("timeoutSeconds")
+    if isinstance(t, int) and 1 <= t <= 3600:
+        print(t)
 except Exception:
     pass
-')"
-    if [[ -n "${PRESERVED_ALIASES}" ]]; then
-      MODEL_ALIASES="${PRESERVED_ALIASES}"
-      info "Preserving existing Cloud Run MODEL_ALIASES (pass -a to change or --clear-aliases to reset)."
-    fi
+PYEOF
+)"
+    [[ -n "${EXISTING_CR_TIMEOUT}" ]] && CLOUD_RUN_TIMEOUT="${EXISTING_CR_TIMEOUT}"
   fi
 fi
+
+# Build merged env.yaml: start with ALL existing plain-text env vars on Cloud Run (including user-added
+# vars like LOG_LEVEL, existing GCP_LOCATION, MODEL_ALIASES, etc.), then apply explicit CLI/.env overrides!
+SUMMARY_INFO="$(
+  GCP_PROJECT_ID="${PROJECT_ID}" \
+  GCP_LOCATION="${GCP_LOCATION}" \
+  UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT}" \
+  DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES}" \
+  MODEL_ALIASES="${MODEL_ALIASES}" \
+  LOCATION_EXPLICIT="${LOCATION_EXPLICIT}" \
+  ALIASES_EXPLICIT="${ALIASES_EXPLICIT}" \
+  READ_TIMEOUT_EXPLICIT="${READ_TIMEOUT_EXPLICIT}" \
+  DISABLE_DEFAULTS_EXPLICIT="${DISABLE_DEFAULTS_EXPLICIT}" \
+  CLEAR_ALIASES="${CLEAR_ALIASES}" \
+  SERVICE_EXISTS="${SERVICE_EXISTS}" \
+  python3 - "${TMP_EXISTING_JSON}" "${TMP_ENV_FILE}" <<'PYEOF'
+import json, os, sys
+
+existing_path, out_path = sys.argv[1], sys.argv[2]
+env_map: dict[str, str] = {}
+
+if os.environ.get("SERVICE_EXISTS") == "true":
+    try:
+        data = json.load(open(existing_path, encoding="utf-8"))
+        containers = data.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+        if containers:
+            for item in containers[0].get("env", []):
+                # Keep all plain-text env vars; skip secret-backed valueFrom entries
+                if "name" in item and "value" in item:
+                    env_map[item["name"]] = str(item["value"])
+    except Exception:
+        pass
+
+# Ensure mandatory & default keys exist, only overwriting existing values when explicitly requested
+env_map["GCP_PROJECT_ID"] = os.environ["GCP_PROJECT_ID"]
+
+if os.environ["LOCATION_EXPLICIT"] == "true" or "GCP_LOCATION" not in env_map:
+    env_map["GCP_LOCATION"] = os.environ["GCP_LOCATION"]
+
+if os.environ["READ_TIMEOUT_EXPLICIT"] == "true" or "UPSTREAM_READ_TIMEOUT" not in env_map:
+    env_map["UPSTREAM_READ_TIMEOUT"] = str(os.environ["UPSTREAM_READ_TIMEOUT"])
+
+if os.environ["DISABLE_DEFAULTS_EXPLICIT"] == "true" or "DISABLE_DEFAULT_ALIASES" not in env_map:
+    env_map["DISABLE_DEFAULT_ALIASES"] = str(os.environ["DISABLE_DEFAULT_ALIASES"])
+
+if os.environ["CLEAR_ALIASES"] == "true":
+    env_map.pop("MODEL_ALIASES", None)
+elif os.environ["ALIASES_EXPLICIT"] == "true":
+    if os.environ.get("MODEL_ALIASES", "").strip():
+        env_map["MODEL_ALIASES"] = os.environ["MODEL_ALIASES"].strip()
+    else:
+        env_map.pop("MODEL_ALIASES", None)
+
+with open(out_path, "w", encoding="utf-8") as f:
+    for k, v in env_map.items():
+        f.write(f"{k}: {json.dumps(str(v))}\n")
+
+print(f"{env_map['GCP_LOCATION']}|{env_map['UPSTREAM_READ_TIMEOUT']}|{env_map.get('MODEL_ALIASES', '')}")
+PYEOF
+)"
+
+EFFECTIVE_LOCATION="${SUMMARY_INFO%%|*}"
+REST_INFO="${SUMMARY_INFO#*|}"
+EFFECTIVE_READ_TIMEOUT="${REST_INFO%%|*}"
+EFFECTIVE_ALIASES="${REST_INFO#*|}"
 
 # Check if billing is enabled (required for Cloud Run & Vertex AI)
 BILLING_ENABLED="$(gcloud billing projects describe "${PROJECT_ID}" --format="value(billingEnabled)" 2>/dev/null || echo "UNKNOWN")"
@@ -373,24 +472,25 @@ fi
 
 MODE_DESC="Full Build & Deploy"
 if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
-  MODE_DESC="Fast Env Update (Zero Cloud Build)"
+  MODE_DESC="Fast Env Update (Zero Cloud Build; preserves unspecified env vars)"
 elif [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
-  MODE_DESC="Fast API Key Rotation (Zero Cloud Build)"
+  MODE_DESC="Fast API Key Rotation (Zero Cloud Build; leaves env vars untouched)"
 fi
 
 echo ""
 echo "Deployment Summary:"
 echo "  Project ID       : ${PROJECT_ID}"
 echo "  Cloud Run Region : ${REGION}"
-echo "  Vertex Location  : ${GCP_LOCATION}"
+echo "  Vertex Location  : ${EFFECTIVE_LOCATION}"
 echo "  Service Name     : ${SERVICE_NAME}"
+echo "  Timeouts         : read=${EFFECTIVE_READ_TIMEOUT}s (chunk/thinking) | request=${CLOUD_RUN_TIMEOUT}s (total)"
 echo "  Runtime SA       : ${SA_EMAIL}"
 echo "  Build SA         : ${BUILD_SA_EMAIL}"
 echo "  Secret Name      : ${SECRET_NAME}"
 if [[ "${CLEAR_ALIASES}" == "true" ]]; then
   echo "  Custom Aliases   : <clearing to built-in defaults>"
 else
-  echo "  Custom Aliases   : ${MODEL_ALIASES:-<built-in defaults>}"
+  echo "  Custom Aliases   : ${EFFECTIVE_ALIASES:-<built-in defaults>}"
 fi
 echo "  Mode             : ${MODE_DESC}"
 echo ""
@@ -404,31 +504,6 @@ if [[ "${AUTO_YES}" == "false" && -t 0 ]]; then
   fi
 fi
 
-# Generate temporary YAML file inside portable mktemp -d directory
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vertex-proxy.XXXXXX")"
-TMP_ENV_FILE="${TMP_DIR}/env.yaml"
-GCP_PROJECT_ID="${PROJECT_ID}" \
-GCP_LOCATION="${GCP_LOCATION}" \
-UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT}" \
-DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES}" \
-MODEL_ALIASES="${MODEL_ALIASES}" \
-python3 - "${TMP_ENV_FILE}" <<'PYEOF'
-import json, os, sys
-
-env_map = {
-    "GCP_PROJECT_ID": os.environ["GCP_PROJECT_ID"],
-    "GCP_LOCATION": os.environ["GCP_LOCATION"],
-    "UPSTREAM_READ_TIMEOUT": str(os.environ["UPSTREAM_READ_TIMEOUT"]),
-    "DISABLE_DEFAULT_ALIASES": str(os.environ["DISABLE_DEFAULT_ALIASES"]),
-}
-if os.environ.get("MODEL_ALIASES", "").strip():
-    env_map["MODEL_ALIASES"] = os.environ["MODEL_ALIASES"].strip()
-
-with open(sys.argv[1], "w", encoding="utf-8") as f:
-    for k, v in env_map.items():
-        f.write(f"{k}: {json.dumps(str(v))}\n")
-PYEOF
-
 # ------------------------------------------------------------------------------
 # Fast Path 1: --update-env-only (and optional --rotate-key together, zero rebuild!)
 # ------------------------------------------------------------------------------
@@ -439,6 +514,9 @@ if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
   fi
   GENERATED_KEY=""
   UPDATE_EXTRA_ARGS=()
+  if [[ "${CLOUD_RUN_TIMEOUT_EXPLICIT}" == "true" ]]; then
+    UPDATE_EXTRA_ARGS+=(--timeout "${CLOUD_RUN_TIMEOUT}")
+  fi
   if [[ "${ROTATE_KEY}" == "true" ]]; then
     GENERATED_KEY="$(generate_random_key)"
     rotate_secret_versions "${GENERATED_KEY}"
@@ -459,7 +537,7 @@ if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
 fi
 
 # ------------------------------------------------------------------------------
-# Fast Path 2: --rotate-key on an already-deployed service (zero rebuild!)
+# Fast Path 2: --rotate-key on an already-deployed service (zero rebuild, touches ONLY secret!)
 # ------------------------------------------------------------------------------
 if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
   GENERATED_KEY="$(generate_random_key)"
@@ -482,13 +560,12 @@ if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
   gcloud run services update "${SERVICE_NAME}" \
     --project "${PROJECT_ID}" \
     --region "${REGION}" \
-    --env-vars-file "${TMP_ENV_FILE}" \
     --update-secrets "PROXY_API_KEY=${SECRET_NAME}:latest" \
     --quiet
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
   verify_endpoints "${SERVICE_URL}" "${GENERATED_KEY}"
   echo ""
-  ok "API key rotated in seconds (pass '--rebuild' if you also changed source code)!"
+  ok "API key rotated in seconds (all existing env vars left untouched)!"
   echo -e "  ${BOLD}Base URL    :${NC} ${SERVICE_URL}/v1"
   echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
   exit 0
@@ -586,9 +663,12 @@ gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
   --quiet >/dev/null
 
 # ------------------------------------------------------------------------------
-# 6. Pre-create Artifact Registry repo & apply 2-image cleanup policy BEFORE build!
+# 6. Pre-create Artifact Registry repo & merge package-scoped cleanup rules BEFORE build!
 # ------------------------------------------------------------------------------
-if ! gcloud artifacts repositories describe cloud-run-source-deploy --location "${REGION}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
+TMP_AR_DESC="${TMP_DIR}/ar-repo.json"
+TMP_AR_POLICY="${TMP_DIR}/ar-merged-policy.json"
+
+if ! gcloud artifacts repositories describe cloud-run-source-deploy --location "${REGION}" --project "${PROJECT_ID}" --format=json > "${TMP_AR_DESC}" 2>/dev/null; then
   info "Pre-creating Artifact Registry repository 'cloud-run-source-deploy' (${REGION})..."
   gcloud artifacts repositories create cloud-run-source-deploy \
     --project "${PROJECT_ID}" \
@@ -596,15 +676,91 @@ if ! gcloud artifacts repositories describe cloud-run-source-deploy --location "
     --location "${REGION}" \
     --description="Cloud Run source deployments Docker repository" \
     --quiet
+  echo "{}" > "${TMP_AR_DESC}"
 fi
 
-info "Applying Artifact Registry cleanup policy (keep latest 2 images, auto-delete older)..."
-gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
-  --project "${PROJECT_ID}" \
-  --location "${REGION}" \
-  --policy "${SCRIPT_DIR}/ar-cleanup-policy.json" \
-  --quiet >/dev/null
-ok "Artifact Registry cleanup policy active (protects 0.5 GB Free Tier before build starts)."
+# Merge package-scoped rules ('packageNamePrefixes': [SERVICE_NAME]) with any existing policies on
+# 'cloud-run-source-deploy' so other Cloud Run services in the same region are never affected!
+AR_MERGE_STATUS="$(
+  SERVICE_NAME="${SERVICE_NAME}" \
+  python3 - "${TMP_AR_DESC}" "${TMP_AR_POLICY}" <<'PYEOF'
+import json, os, sys
+
+desc_path, policy_out = sys.argv[1], sys.argv[2]
+svc = os.environ["SERVICE_NAME"]
+our_names = {f"{svc}-delete-old", f"{svc}-keep-latest-2", "delete-old-images", "keep-latest-2"}
+
+try:
+    repo = json.load(open(desc_path, encoding="utf-8"))
+except Exception:
+    repo = {}
+
+merged = []
+existing_map = repo.get("cleanupPolicies") or {}
+for name, body in existing_map.items():
+    if name in our_names or not isinstance(body, dict):
+        continue
+    entry = {"name": name}
+    raw_action = body.get("action")
+    if isinstance(raw_action, str):
+        entry["action"] = {"type": "Keep" if raw_action.upper() == "KEEP" else "Delete"}
+    elif isinstance(raw_action, dict):
+        entry["action"] = raw_action
+    if "condition" in body:
+        entry["condition"] = body["condition"]
+    if "mostRecentVersions" in body:
+        entry["mostRecentVersions"] = body["mostRecentVersions"]
+    merged.append(entry)
+
+merged.extend([
+    {
+        "name": f"{svc}-delete-old",
+        "action": {"type": "Delete"},
+        "condition": {
+            "packageNamePrefixes": [svc],
+            "tagState": "ANY",
+            "olderThan": "86400s",
+        },
+    },
+    {
+        "name": f"{svc}-keep-latest-2",
+        "action": {"type": "Keep"},
+        "mostRecentVersions": {
+            "packageNamePrefixes": [svc],
+            "keepCount": 2,
+        },
+    },
+])
+
+# Artifact Registry allows max 10 cleanup policies per repository
+if len(merged) > 10:
+    print("SKIP_LIMIT")
+else:
+    with open(policy_out, "w", encoding="utf-8") as f:
+        json.dump(merged, f, indent=2)
+    print(f"OK:{len(merged) - 2}")
+PYEOF
+)"
+
+if [[ "${AR_MERGE_STATUS}" == "SKIP_LIMIT" ]]; then
+  warn "Repository 'cloud-run-source-deploy' already has >=9 custom cleanup policies; skipping policy update to avoid overwriting them."
+else
+  PRESERVED_COUNT="${AR_MERGE_STATUS#OK:}"
+  info "Applying package-scoped Artifact Registry cleanup policy for '${SERVICE_NAME}' (preserved ${PRESERVED_COUNT} existing rule(s))..."
+  if ! gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+    --project "${PROJECT_ID}" \
+    --location "${REGION}" \
+    --policy "${TMP_AR_POLICY}" \
+    --no-dry-run \
+    --quiet >/dev/null 2>&1; then
+    gcloud artifacts repositories set-cleanup-policies cloud-run-source-deploy \
+      --project "${PROJECT_ID}" \
+      --location "${REGION}" \
+      --policy "${TMP_AR_POLICY}" \
+      --quiet >/dev/null
+  fi
+  ok "Artifact Registry cleanup policy active (scoped to '${SERVICE_NAME}', keeps latest 2 images)."
+fi
 
 # ------------------------------------------------------------------------------
 # 7. Deploy lightweight proxy container to Cloud Run (strictly Free Tier flags)
@@ -623,7 +779,7 @@ DEPLOY_ARGS=(
   --concurrency 40
   --min-instances 0
   --max-instances "${MAX_INSTANCES}"
-  --timeout "${UPSTREAM_READ_TIMEOUT}"
+  --timeout "${CLOUD_RUN_TIMEOUT}"
   --env-vars-file "${TMP_ENV_FILE}"
   --set-secrets "PROXY_API_KEY=${SECRET_NAME}:latest"
   --quiet

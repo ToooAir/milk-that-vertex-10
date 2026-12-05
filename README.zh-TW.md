@@ -103,14 +103,14 @@ gcloud auth login
 
 ### 自訂別名語法支援（含 `@location` 跨區模型路由）
 
-支援以下兩種格式（自動識別），若部分 Model Garden 模型僅開放特定區域（如 `us-east5`、`us-central1`），還可直接在目標後方加上 `@區域` 動態切換上游端點：
+支援以下兩種格式（自動識別），若部分支援 OpenAI 端點的 MaaS 模型位於特定區域或多區域（如 `us`、`eu`、`us-east5`），可在伺服器端環境變數目標後方加上 `@區域`（僅限伺服器端別名生效，外部請求不可動態注入 `@區域`）：
 1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model[@區域]`**：
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;claude=anthropic/claude-sonnet-4-5@us-east5
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;llama=meta/llama-4-maverick-17b-128e-instruct-maas@us-east5
    ```
 2. **JSON 物件格式**：
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "claude": "anthropic/claude-sonnet-4-5@us-east5"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "llama": "meta/llama-4-maverick-17b-128e-instruct-maas@us-east5"}
    ```
 
 若希望停用內建的 4 個預設別名、只保留你自己定義的清單，可額外設定 `DISABLE_DEFAULT_ALIASES=true`。
@@ -168,9 +168,9 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 3. **選了非美國區域部署，結果被 Cloud Storage 與傳出流量偷扣零頭**
    雖然 `asia-east1`（台灣）與 `europe-west1` 屬於 Cloud Run Tier 1 區域，但 `--source .` 自動建立的 Cloud Storage 原始碼 Bucket **只有美國三區（`us-central1`、`us-west1`、`us-east1`）享 5 GB 免費**，且 **1 GiB 免費網路傳出僅限北美**。想追求極致 $0.00 基礎設施請維持預設 `us-central1`。
 4. **忘記清理 Artifact Registry 舊映像檔**
-   每次重新執行 `gcloud run deploy --source .` 都會留下一份約 150 MB 舊映像檔，部署四次就超過 0.5 GB 免費額度。`deploy.sh` 已自動套用保留最新 2 版的清理策略；同時切記**不要手動開啟付費的 Container Scanning**。
-5. **推理模型思考太久撞到預設 Timeout 導致「雙倍扣款」**
-   做大型重構時，DeepSeek 或 Pro 推理模型思考很容易超過 60 秒才吐出第一個字。若 Timeout 太短提前斷線，Coding Agent 自動重試會讓同一筆超大上下文**重複扣兩次輸入費**。本專案已將 `httpx` 與 Cloud Run Timeout 同步拉長至 `600` 秒。
+   每次重新執行 `gcloud run deploy --source .` 都會留下一份約 150 MB 舊映像檔，部署四次就超過 0.5 GB 免費額度。`deploy.sh` 已自動以 `packageNamePrefixes` 限定只清理本服務舊版（保留最新 2 版），且會無損合併保留同倉庫其他服務既有的清理規則；同時切記**不要手動開啟付費的 Container Scanning**。
+5. **推理模型思考或長串流撞到 Timeout 導致「雙倍扣款」**
+   注意兩個 Timeout 的語意不同：`UPSTREAM_READ_TIMEOUT`（預設 `600` 秒）管的是「首字思考等待／兩個 chunk 之間最長無回應時間」；Cloud Run 的 `--timeout`（預設拉高為 `1800` 秒，最高可設 `3600` 秒）管的則是「整筆請求從頭到尾的總時長上限」。分開設定可避免大型重構串流超過 10 分鐘被硬斷線、觸發 Agent 自動重試而**重複扣兩次超大上下文輸入費**。
 6. **上游報 `429` 卻被代理包成 HTTP `200` 導致 Agent 假死**
    `main.py` 在進入 `StreamingResponse` 前會先檢查 `upstream.status_code != 200`，一旦遇到速率限制（429）或參數錯誤（400）會原封不動還原狀態碼與錯誤內容，讓 Agent 正常觸發自動退避重試。
 7. **MaaS 第三方模型沒先去 Model Garden 點「Enable」**
