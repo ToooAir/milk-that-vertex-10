@@ -21,6 +21,14 @@ err()   { printf "${RED}[ERR]${NC}  %s\n" "$*" >&2; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
+TMP_ENV_FILE=""
+cleanup_tmp() {
+  if [[ -n "${TMP_ENV_FILE}" && -f "${TMP_ENV_FILE}" ]]; then
+    rm -f "${TMP_ENV_FILE}"
+  fi
+}
+trap cleanup_tmp EXIT
+
 # Load local .env if present (without overriding already-exported env vars)
 if [[ -f ".env" ]]; then
   info "Loading defaults from local .env file..."
@@ -43,6 +51,7 @@ REGION="${REGION:-us-central1}"
 GCP_LOCATION="${GCP_LOCATION:-global}"
 SERVICE_NAME="${SERVICE_NAME:-vertex-openai-proxy}"
 SA_NAME="${SA_NAME:-vertex-proxy-sa}"
+BUILD_SA_NAME="${BUILD_SA_NAME:-vertex-proxy-build-sa}"
 SECRET_NAME="${SECRET_NAME:-vertex-proxy-key}"
 MAX_INSTANCES="${MAX_INSTANCES:-3}"
 UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT:-600}"
@@ -61,11 +70,11 @@ Usage: ./deploy.sh [OPTIONS]
 Options:
   -p, --project ID          GCP Project ID (auto-detected from gcloud if omitted)
   -r, --region REGION       Cloud Run region (default: us-central1 for 100% Free Tier)
-  -l, --location LOC        Vertex AI endpoint location (default: global)
+  -l, --location LOC        Default Vertex AI endpoint location (default: global)
   -s, --service NAME        Cloud Run service name (default: vertex-openai-proxy)
-  -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;fast=google/..."
+  -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;claude=anthropic/...@us-east5"
       --update-env-only     Fast-update env vars / MODEL_ALIASES without rebuilding image
-      --rotate-key          Generate a new API key version (destroys old versions >5 to stay free)
+      --rotate-key          Generate a new API key version (destroys old versions to stay <=6 free)
       --show-key            Read and print existing API key from Secret Manager
   -y, --yes                 Non-interactive mode (skip confirmation prompt)
   -h, --help                Show this help message
@@ -149,10 +158,24 @@ if [[ -z "${PROJECT_ID}" ]]; then
   exit 1
 fi
 
-# Verify project exists and is accessible
 if ! gcloud projects describe "${PROJECT_ID}" >/dev/null 2>&1; then
   err "Cannot access GCP project '${PROJECT_ID}'. Check the project ID and permissions."
   exit 1
+fi
+
+SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+BUILD_SA_EMAIL="${BUILD_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+# Shortcut if user only wants to view the existing API key
+if [[ "${SHOW_EXISTING_KEY}" == "true" && "${UPDATE_ENV_ONLY}" == "false" && "${ROTATE_KEY}" == "false" ]]; then
+  EXISTING_KEY="$(gcloud secrets versions access latest --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
+  if [[ -n "${EXISTING_KEY}" ]]; then
+    echo -e "${BOLD}Current Proxy API Key (${SECRET_NAME}):${NC} ${EXISTING_KEY}"
+    exit 0
+  else
+    err "Secret '${SECRET_NAME}' not found or inaccessible in project '${PROJECT_ID}'."
+    exit 1
+  fi
 fi
 
 # Check if billing is enabled (required for Cloud Run & Vertex AI)
@@ -166,15 +189,13 @@ fi
 # Free Tier region guardrail check
 case "${REGION}" in
   us-central1|us-west1|us-east1)
-    ok "Region '${REGION}' qualifies for ALL Free Tiers (Cloud Run Tier 1 + US Cloud Storage 5GB + 1GB NA Egress)."
+    ok "Region '${REGION}' qualifies for ALL Free Tiers (Cloud Run Tier 1 + US Regional Cloud Storage 5GB + 1GB NA Egress)."
     ;;
   *)
     warn "Region '${REGION}' is outside US Free-Tier Storage/Egress zones (us-central1, us-west1, us-east1)."
-    warn "Cloud Run compute is still free if Tier 1, but source staging bucket & egress may deduct a few cents from your \$10 credit."
+    warn "Cloud Run compute is still free if Tier 1, but 'run-sources-*' bucket & egress may deduct a few cents from your \$10 credit."
     ;;
 esac
-
-SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
 echo ""
 echo "Deployment Summary:"
@@ -182,7 +203,8 @@ echo "  Project ID       : ${PROJECT_ID}"
 echo "  Cloud Run Region : ${REGION}"
 echo "  Vertex Location  : ${GCP_LOCATION}"
 echo "  Service Name     : ${SERVICE_NAME}"
-echo "  Service Account  : ${SA_EMAIL}"
+echo "  Runtime SA       : ${SA_EMAIL}"
+echo "  Build SA         : ${BUILD_SA_EMAIL}"
 echo "  Secret Name      : ${SECRET_NAME}"
 echo "  Custom Aliases   : ${MODEL_ALIASES:-<built-in defaults>}"
 echo "  Mode             : $([[ "${UPDATE_ENV_ONLY}" == "true" ]] && echo "Fast Env Update (No Rebuild)" || echo "Full Build & Deploy")"
@@ -199,12 +221,30 @@ fi
 
 gcloud config set project "${PROJECT_ID}" >/dev/null
 
-# Construct safe gcloud --set-env-vars string using '^@^' custom delimiter
-# so commas/semicolons/JSON inside MODEL_ALIASES never break gcloud parsing!
-ENV_VARS_PAYLOAD="^@^GCP_PROJECT_ID=${PROJECT_ID}@GCP_LOCATION=${GCP_LOCATION}@UPSTREAM_READ_TIMEOUT=${UPSTREAM_READ_TIMEOUT}@DISABLE_DEFAULT_ALIASES=${DISABLE_DEFAULT_ALIASES}"
-if [[ -n "${MODEL_ALIASES}" ]]; then
-  ENV_VARS_PAYLOAD="${ENV_VARS_PAYLOAD}@MODEL_ALIASES=${MODEL_ALIASES}"
-fi
+# Generate temporary YAML file for --env-vars-file via Python json.dumps
+# (100% immune to commas, semicolons, @location, quotes, or JSON strings!)
+TMP_ENV_FILE="$(mktemp "${TMPDIR:-/tmp}/vertex-proxy-env.XXXXXX.yaml")"
+GCP_PROJECT_ID="${PROJECT_ID}" \
+GCP_LOCATION="${GCP_LOCATION}" \
+UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT}" \
+DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES}" \
+MODEL_ALIASES="${MODEL_ALIASES}" \
+python3 - "${TMP_ENV_FILE}" <<'PYEOF'
+import json, os, sys
+
+env_map = {
+    "GCP_PROJECT_ID": os.environ["GCP_PROJECT_ID"],
+    "GCP_LOCATION": os.environ["GCP_LOCATION"],
+    "UPSTREAM_READ_TIMEOUT": str(os.environ["UPSTREAM_READ_TIMEOUT"]),
+    "DISABLE_DEFAULT_ALIASES": str(os.environ["DISABLE_DEFAULT_ALIASES"]),
+}
+if os.environ.get("MODEL_ALIASES", "").strip():
+    env_map["MODEL_ALIASES"] = os.environ["MODEL_ALIASES"].strip()
+
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    for k, v in env_map.items():
+        f.write(f"{k}: {json.dumps(str(v))}\n")
+PYEOF
 
 # Fast path: only update environment variables on an existing Cloud Run service
 if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
@@ -212,7 +252,7 @@ if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
   gcloud run services update "${SERVICE_NAME}" \
     --project "${PROJECT_ID}" \
     --region "${REGION}" \
-    --set-env-vars "${ENV_VARS_PAYLOAD}" \
+    --env-vars-file "${TMP_ENV_FILE}" \
     --quiet
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
   ok "Updated '${SERVICE_NAME}' in seconds! URL: ${SERVICE_URL}"
@@ -222,8 +262,9 @@ fi
 # ------------------------------------------------------------------------------
 # 3. Enable required GCP APIs (idempotent)
 # ------------------------------------------------------------------------------
-info "Enabling required GCP APIs (Cloud Run, Cloud Build, Artifact Registry, Secret Manager, Vertex AI)..."
+info "Enabling required GCP APIs (Cloud Run, Cloud Build, Artifact Registry, Secret Manager, Vertex AI, Resource Manager)..."
 gcloud services enable \
+  cloudresourcemanager.googleapis.com \
   run.googleapis.com \
   cloudbuild.googleapis.com \
   artifactregistry.googleapis.com \
@@ -234,27 +275,51 @@ gcloud services enable \
 ok "All required APIs are enabled."
 
 # ------------------------------------------------------------------------------
-# 4. Create least-privilege Service Account (idempotent)
+# 4. Create least-privilege Runtime SA & Build SA (solves May 2024+ new project build failures!)
 # ------------------------------------------------------------------------------
+CREATED_NEW_SA=false
+
 if gcloud iam service-accounts describe "${SA_EMAIL}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
-  ok "Service Account already exists: ${SA_EMAIL}"
+  ok "Runtime Service Account exists: ${SA_EMAIL}"
 else
-  info "Creating minimal-privilege Service Account: ${SA_EMAIL}..."
+  info "Creating minimal-privilege Runtime Service Account: ${SA_EMAIL}..."
   gcloud iam service-accounts create "${SA_NAME}" \
     --project "${PROJECT_ID}" \
-    --display-name="Vertex OpenAI Proxy SA" \
+    --display-name="Vertex OpenAI Proxy Runtime SA" \
     --quiet
-  info "Waiting 8s for IAM Service Account propagation..."
-  sleep 8
+  CREATED_NEW_SA=true
 fi
 
-info "Binding 'roles/aiplatform.user' to ${SA_EMAIL}..."
+if gcloud iam service-accounts describe "${BUILD_SA_EMAIL}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
+  ok "Build Service Account exists: ${BUILD_SA_EMAIL}"
+else
+  info "Creating dedicated Cloud Build Service Account: ${BUILD_SA_EMAIL}..."
+  gcloud iam service-accounts create "${BUILD_SA_NAME}" \
+    --project "${PROJECT_ID}" \
+    --display-name="Vertex OpenAI Proxy Build SA" \
+    --quiet
+  CREATED_NEW_SA=true
+fi
+
+if [[ "${CREATED_NEW_SA}" == "true" ]]; then
+  info "Waiting 10s for IAM Service Account propagation..."
+  sleep 10
+fi
+
+info "Binding 'roles/aiplatform.user' to runtime SA (${SA_EMAIL})..."
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${SA_EMAIL}" \
   --role="roles/aiplatform.user" \
   --condition=None \
   --quiet >/dev/null
-ok "IAM role 'roles/aiplatform.user' granted."
+
+info "Binding 'roles/run.builder' to build SA (${BUILD_SA_EMAIL})..."
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${BUILD_SA_EMAIL}" \
+  --role="roles/run.builder" \
+  --condition=None \
+  --quiet >/dev/null
+ok "Runtime & Build Service Account IAM roles configured."
 
 # ------------------------------------------------------------------------------
 # 5. Create or reuse Secret Manager API key (protects 6-version Free Tier cap!)
@@ -293,9 +358,6 @@ elif [[ "${ROTATE_KEY}" == "true" ]]; then
   ok "API key rotated and old versions cleaned up."
 else
   ok "Secret '${SECRET_NAME}' already exists — reusing latest version (pass --rotate-key to regenerate)."
-  if [[ "${SHOW_EXISTING_KEY}" == "true" ]]; then
-    GENERATED_KEY="$(gcloud secrets versions access latest --secret="${SECRET_NAME}" --project "${PROJECT_ID}" 2>/dev/null || true)"
-  fi
 fi
 
 info "Granting Secret Manager read access to ${SA_EMAIL}..."
@@ -310,22 +372,39 @@ gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
 # 6. Deploy lightweight proxy container to Cloud Run (strictly Free Tier flags)
 # ------------------------------------------------------------------------------
 info "Building & deploying '${SERVICE_NAME}' to Cloud Run (${REGION})..."
-gcloud run deploy "${SERVICE_NAME}" \
-  --source . \
-  --project "${PROJECT_ID}" \
-  --region "${REGION}" \
-  --service-account "${SA_EMAIL}" \
-  --allow-unauthenticated \
-  --cpu-throttling \
-  --memory 256Mi \
-  --cpu 1 \
-  --concurrency 40 \
-  --min-instances 0 \
-  --max-instances "${MAX_INSTANCES}" \
-  --timeout "${UPSTREAM_READ_TIMEOUT}" \
-  --set-env-vars "${ENV_VARS_PAYLOAD}" \
-  --set-secrets "PROXY_API_KEY=${SECRET_NAME}:latest" \
+DEPLOY_ARGS=(
+  "${SERVICE_NAME}"
+  --source .
+  --project "${PROJECT_ID}"
+  --region "${REGION}"
+  --service-account "${SA_EMAIL}"
+  --build-service-account "projects/${PROJECT_ID}/serviceAccounts/${BUILD_SA_EMAIL}"
+  --cpu-throttling
+  --memory 256Mi
+  --cpu 1
+  --concurrency 40
+  --min-instances 0
+  --max-instances "${MAX_INSTANCES}"
+  --timeout "${UPSTREAM_READ_TIMEOUT}"
+  --env-vars-file "${TMP_ENV_FILE}"
+  --set-secrets "PROXY_API_KEY=${SECRET_NAME}:latest"
   --quiet
+)
+
+if ! gcloud run deploy "${DEPLOY_ARGS[@]}" --allow-unauthenticated; then
+  if gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" >/dev/null 2>&1; then
+    warn "Service deployed, but '--allow-unauthenticated' IAM binding was blocked (likely Org Policy)."
+    info "Enabling public HTTPS access via '--no-invoker-iam-check' (zero rebuild)..."
+    gcloud run services update "${SERVICE_NAME}" \
+      --project "${PROJECT_ID}" \
+      --region "${REGION}" \
+      --no-invoker-iam-check \
+      --quiet
+  else
+    err "Cloud Run deployment failed. Check the Cloud Build logs link above."
+    exit 1
+  fi
+fi
 
 SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
 ok "Cloud Run service deployed: ${SERVICE_URL}"
@@ -364,8 +443,7 @@ if [[ -n "${GENERATED_KEY}" ]]; then
   echo -e "  ${BOLD}API Key  :${NC} ${GENERATED_KEY}"
   echo -e "             ${YELLOW}(Save this key now! Stored safely in Secret Manager '${SECRET_NAME}')${NC}"
 else
-  echo -e "  ${BOLD}API Key  :${NC} (existing secret reused — run the command below to view it)"
-  echo "             gcloud secrets versions access latest --secret=${SECRET_NAME} --project=${PROJECT_ID}"
+  echo -e "  ${BOLD}API Key  :${NC} (existing secret reused — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
 fi
 echo -e "  ${BOLD}Model ID :${NC} gemini-3.8-flash   (or deepseek-v4.1-flash / gemini-2.5-flash / gemini-3.1-pro)"
 echo ""

@@ -44,7 +44,7 @@ Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenA
 
 | GCP Service | Always Free Monthly Allowance | How `milk-that-vertex-10` Stays at $0.00 |
 | :--- | :--- | :--- |
-| **Cloud Run** | **180,000 vCPU-sec**, **360,000 GiB-sec**, **2M requests** *(Request-based billing)* | Explicitly passes `--cpu-throttling` + `--min-instances=0` + `256Mi` RAM. Zero cost while idle. |
+| **Cloud Run** | **180,000 vCPU-sec**, **360,000 GiB-sec**, **2M requests** *(Request-based billing)* | Explicitly passes `--cpu-throttling` + `--min-instances=0` + `256Mi` RAM, and uses `exec uvicorn` (PID 1) so scale-down exits immediately without burning 10s shutdown billing. |
 | **Network Egress** | **1 GiB/month** outbound from **North America** *(excl. China/Australia)* | Defaults to `us-central1` (Tier 1 compute + NA free egress). |
 | **Cloud Storage** | **5 GB-months** Standard Storage in **`us-central1`, `us-west1`, `us-east1` ONLY** | `gcloud run deploy --source .` creates a `run-sources-*` bucket in your chosen region — sticking to `us-central1` keeps this bucket 100% free! |
 | **Artifact Registry** | **0.5 GB** total storage *(Container Scanning must stay disabled)* | ~150 MB image + automated `ar-cleanup-policy.json` retains only the **latest 2 versions**. |
@@ -96,14 +96,14 @@ You never need to edit `main.py` or rebuild the Docker image just to add or rena
 
 ### Adding or Overriding Aliases (`MODEL_ALIASES`)
 
-`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats:
-1. **Semicolon / comma / newline separated `alias=publisher/model` pairs** *(semicolons recommended)*:
+`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats, plus optional `@location` suffixes for regional Model Garden endpoints (e.g. `@us-east5`, `@us-central1`):
+1. **Semicolon / comma / newline separated `alias=publisher/model[@location]` pairs** *(semicolons recommended)*:
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;coder=qwen/qwen3-coder-maas
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;claude=anthropic/claude-sonnet-4-5@us-east5
    ```
 2. **JSON object**:
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "claude": "anthropic/claude-sonnet-4-5@us-east5"}
    ```
 
 Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases.
@@ -164,8 +164,9 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    DeepSeek / Pro reasoning models can think for >60s before emitting the first token on giant refactors. If Cloud Run or `httpx` times out early, your Coding Agent auto-retries and **bills you twice for the massive input prompt**. Both timeouts are set to `600s`.
 6. **Wrapping upstream `429` errors inside HTTP `200` SSE streams**
    Naive streaming proxies open `StreamingResponse` before checking upstream status, causing Coding Agents to hang instead of backing off on rate limits. `main.py` inspects `upstream.status_code != 200` *before* streaming and forwards raw error codes faithfully.
-7. **Forgetting to click "Enable" in Vertex AI Model Garden (MaaS models)**
-   Third-party MaaS models like DeepSeek require clicking **Enable** once in GCP Console's **Vertex AI Model Garden** to accept partner terms, otherwise Vertex returns `403`/`404`. Also run a $0.01 test first and check Billing Reports the next day to verify whether your specific promotional credit covers third-party MaaS models — if not, switch the model ID to `gemini-3.8-flash` or `gemini-3.1-pro` on the exact same proxy!
+7. **Third-party MaaS models & GCP Promotional Credit rules**
+   - First, click **Enable** once in GCP Console's **Vertex AI Model Garden** for partner MaaS models like DeepSeek, otherwise Vertex returns `403`/`404`.
+   - **Important Billing Rule**: Under Google Cloud's standard Promotional Credit terms (including Google Developer Program $10/mo credits), **1P Google models (`gemini-*`, `gemma-*`) are covered**, whereas **3P Partner / MaaS / Marketplace models (such as DeepSeek or Claude) are officially listed as excluded** and may bill your payment method directly. Always run a ~$0.01 test first and check **Billing -> Reports** (ensure Credits apply) the next day. Even if 3P MaaS isn't covered on your account, switch the model ID to `gemini-3.8-flash` or `gemini-3.1-pro` on this exact same proxy to burn your $10 credit effortlessly!
 
 ---
 

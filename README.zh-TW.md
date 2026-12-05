@@ -40,7 +40,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 
 | GCP 服務 | 每月 Always Free 實際免費條件 | 本專案如何鎖死 $0.00 零費用 |
 | :--- | :--- | :--- |
-| **Cloud Run 運算** | **18 萬 vCPU-秒**、**36 萬 GiB-秒**、**200 萬次請求**（限 *Request-based* 計費模式） | `deploy.sh` 強制帶入 `--cpu-throttling`（鎖定按請求計費）＋ `--min-instances=0` ＋ `256Mi` RAM，閒置零費用。 |
+| **Cloud Run 運算** | **18 萬 vCPU-秒**、**36 萬 GiB-秒**、**200 萬次請求**（限 *Request-based* 計費模式） | `deploy.sh` 強制帶入 `--cpu-throttling` ＋ `--min-instances=0` ＋ `256Mi` RAM，且 `Dockerfile` 使用 `exec uvicorn` 確保縮容收到 `SIGTERM` 瞬間退出（不浪費 10 秒關機計費）。 |
 | **網路傳出流量 (Egress)** | 每月 **1 GiB** 免費網際網路傳出（**僅限北美區域發出**，不含中國與澳洲） | 預設部署在 `us-central1`，同時享有 Tier 1 運算費率與北美 1 GiB 免費傳出額度。 |
 | **Cloud Storage 儲存** | 每月 **5 GB** Standard Storage（**僅限美國 `us-central1`、`us-west1`、`us-east1` 三區**） | **隱藏細節**：`gcloud run deploy --source .` 會在同區域自動建一個 `run-sources-*` 原始碼暫存 Bucket！選 `us-central1` 才能連這個 Bucket 都 100% 免費（選亞洲/歐洲會扣不到 1 美分的儲存/傳出費）。 |
 | **Artifact Registry** | 每月 **0.5 GB** 總儲存空間（切勿開啟付費的 Container Scanning 弱點掃描） | 單張映像檔約 150 MB，且 `deploy.sh` 自動套用 `ar-cleanup-policy.json` **只保留最新 2 版**、自動清除舊版。 |
@@ -105,16 +105,16 @@ gcloud auth login
 
 *(提示：即使沒設定別名，你也可以直接在 Coding Agent 填入完整的 `publisher/model-id`，代理會 100% 原樣透傳！)*
 
-### 自訂別名語法支援
+### 自訂別名語法支援（含 `@location` 跨區模型路由）
 
-支援以下兩種格式（自動識別）：
-1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model`**：
+支援以下兩種格式（自動識別），若部分 Model Garden 模型僅開放特定區域（如 `us-east5`、`us-central1`），還可直接在目標後方加上 `@區域` 動態切換上游端點：
+1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model[@區域]`**：
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;coder=qwen/qwen3-coder-maas
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;claude=anthropic/claude-sonnet-4-5@us-east5
    ```
 2. **JSON 物件格式**：
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "claude": "anthropic/claude-sonnet-4-5@us-east5"}
    ```
 
 若希望停用內建的 4 個預設別名、只保留你自己定義的清單，可額外設定 `DISABLE_DEFAULT_ALIASES=true`。
@@ -179,8 +179,8 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    `main.py` 在進入 `StreamingResponse` 前會先檢查 `upstream.status_code != 200`，一旦遇到速率限制（429）或參數錯誤（400）會原封不動還原狀態碼與錯誤內容，讓 Agent 正常觸發自動退避重試。
 7. **MaaS 第三方模型沒先去 Model Garden 點「Enable」**
    像 DeepSeek 這類合作夥伴 MaaS 模型，首次使用前必須先到 GCP Console 的 **Vertex AI Model Garden** 頁面手動點一次 **Enable** 同意條款，否則就算 IAM 權限全對也會回 `403` 或 `404`。
-8. **公開端點防呆止損 ＋ 一魚兩吃驗證法**
-   部署預設鎖定 `--max-instances=3`，建議再到 GCP Billing 設定 $5 預算通知雙重保險。首次使用第三方 MaaS 模型時，建議先跑約 $0.01 美金測試並隔天看帳單報表確認該筆贈金是否可抵扣第三方模型；萬一贈金僅限 Google 原廠模型，**這座代理完全不用重搭**——直接在 Agent 把模型改成 `gemini-3.8-flash` 或 `gemini-3.1-pro`，照樣無腦榨乾每月 10 美金！
+8. **第三方 MaaS 抵用金條款限制 ＋ 一魚兩吃驗證法**
+   根據 Google Cloud 官方 Promotional Credits 條款（包含 Google Developer Program 每月 $10 抵用金），**Google 原廠第一方模型（`gemini-*`、`gemma-*`）明確在抵用範圍內**，而 **Model Garden / Marketplace 的第三方合作夥伴與 MaaS 模型（如 DeepSeek、Claude 等）在標準條款中列為排除項目**（可能會直接刷信用卡而不扣贈金）。因此強烈建議先跑約 $0.01 美金測試並等隔天帳單報表（Billing Reports）確認 Credits 欄位有無成功折抵。萬一實測不能抵扣 DeepSeek，**這座代理完全沒有白搭**——直接在 Agent 把模型改成 `gemini-3.8-flash` 或 `gemini-3.1-pro`，照樣零成本榨乾每月 10 美金！
 
 ---
 

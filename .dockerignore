@@ -3,6 +3,8 @@
 .dockerignore
 .env
 .env.*
+*.yaml
+*.yml
 __pycache__
 *.pyc
 *.pyo
