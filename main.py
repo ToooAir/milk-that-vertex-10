@@ -55,8 +55,9 @@ else:
 # 預設短名稱對應表（可透過 MODEL_ALIASES 新增/覆寫，或設 DISABLE_DEFAULT_ALIASES=true 停用預設）
 DEFAULT_MODEL_ALIASES: dict[str, str] = {
     "deepseek-v4.1-flash": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    "gemini-4-hydrogen": "google/gemini-4-hydrogen",
+    "gemini-4-neon": "google/gemini-4-neon",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
-    "gemini-3.1-pro": "google/gemini-3.1-pro-preview",
 }
 
 

@@ -22,7 +22,7 @@ Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoin
 ```text
 [Any Coding Agent]                 [Cloud Run (Always Free)]              [Vertex AI Global]
 Cline / Roo / Aider  ──(Static Key)──> FastAPI Micro-Proxy ──(IAM Metadata)──> DeepSeek V4.1 Flash
-Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 3.8 / 3.1 Pro
+Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 4 Hydrogen / Neon
 ```
 
 ---
@@ -107,13 +107,19 @@ When Google or partner publishers release new models (or retire old snapshots), 
   ./deploy.sh --project YOUR_GCP_PROJECT_ID --remove-model coder
   ```
 
-### Built-in Default Aliases
+### Built-in Default Aliases & $10 Monthly Credit Purchasing Power
 
-| Short Alias (in Coding Agent) | Mapped Vertex AI Model ID |
-| :--- | :--- |
-| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
-| `gemini-3.8-flash` | `google/gemini-3.8-flash` |
-| `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
+*(Estimated total volume assumes a typical Coding Agent ~5:1 input-to-output ratio without caching; context cache hits stretch your $10 by 2–3x+)*
+
+| Short Alias | Vertex AI Model ID | Global Price (Input / Output per 1M) | ~$10 Token Budget | Best Use Case |
+| :--- | :--- | :--- | :--- | :--- |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | ~$0.15–$0.30 / $0.60–$1.20 | **~25M – 45M tokens** | Daily high-volume coding & edits |
+| `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(Cache: $0.075)* | **~3.75M** *(10M+ w/ cache)* | Fast 1M-context flagship agent workhorse |
+| `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(Cache: $0.15)* | **~1.85M** *(5M+ w/ cache)* | Multi-file architecture & hard debugging |
+| `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(promo until 2026-12-31; $1.50/$7.50 after)* | **~7.5M** *(~3.75M in 2027)* | Half-price promo window (switch to `gemini-4-hydrogen` once promo ends) |
+
+> [!TIP]
+> **Need another model later?** Model lineups evolve constantly (e.g., `qwen/qwen3-coder-480b-a35b-instruct-maas`, `moonshotai/kimi-k2-thinking-maas`, or future Gemini / DeepSeek releases). Whenever you need a different model, simply look up its `publisher/model-id` in Vertex AI Model Garden and either paste it directly into your Agent or bind it in 3 seconds with `./deploy.sh --set-model <alias>=<publisher/model-id>`!
 
 ### Bulk Configuration via `MODEL_ALIASES` (Advanced)
 
@@ -127,7 +133,7 @@ Once deployed, configure **Cline / Roo Code / Aider / Cursor / OpenCode** under 
 
 - **Base URL**: `https://vertex-openai-proxy-xxxxxx.a.run.app/v1`
 - **API Key**: `sk-vertex-...` *(printed at the end of `./deploy.sh`, or retrieve anytime via `./deploy.sh --show-key`)*
-- **Model ID**: `deepseek-v4.1-flash` or `gemini-3.8-flash`
+- **Model ID**: `deepseek-v4.1-flash` or `gemini-4-hydrogen` (or `gemini-4-neon`)
 
 ### Verify with `curl`
 
@@ -144,7 +150,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
   -H "Authorization: Bearer ${MY_PROXY_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gemini-3.8-flash",
+    "model": "gemini-4-hydrogen",
     "stream": true,
     "messages": [{"role": "user", "content": "Introduce Cloud Run in one sentence."}]
   }'

@@ -17,7 +17,7 @@
 ```text
 [任意 Coding Agent]                [Cloud Run (Always Free)]               [Vertex AI Global]
 Cline / Roo / Aider  ──(固定 API Key)──>  FastAPI 輕量代理  ──(IAM Metadata 自動換 Token)──>  DeepSeek V4.1 Flash
-Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 3.8 / 3.1 Pro
+Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 4 Hydrogen / Neon
 ```
 
 **核心特色**：
@@ -114,13 +114,19 @@ gcloud auth login
   ./deploy.sh --project 你的_GCP_PROJECT_ID --remove-model coder
   ```
 
-### 內建預設別名
+### 內建 4 款預設模型與「$10 美金購買力」參考表
 
-| 短名稱（Coding Agent 填這個） | 實際轉發的 Vertex AI 模型 ID |
-| :--- | :--- |
-| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
-| `gemini-3.8-flash` | `google/gemini-3.8-flash` |
-| `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
+*(註：預估可刷總量以 Coding Agent 常見「輸入 : 輸出 ≈ 5 : 1」不含快取保守試算；若命中 Context Cache 實際可刷量可翻 2～3 倍以上)*
+
+| 短名稱（Agent 填這個） | 實際轉發的 Vertex AI 模型 ID | Global 定價（Input / Output 每 1M） | $10 大約可刷總量 | 建議定位 |
+| :--- | :--- | :--- | :--- | :--- |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | 約 **$0.15～$0.30 / $0.60～$1.20** | **約 2,500 萬～4,500 萬** | 日常無腦狂刷省錢王 |
+| `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(快取讀取僅 $0.075)* | **約 375 萬** *(含快取破千萬)* | 新一代高速 Agent 主力（1M Context） |
+| `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(快取讀取 $0.15)* | **約 185 萬** *(含快取約 500 萬)* | 跨檔案複雜重構與除錯攻堅主力 |
+| `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(優惠至 2026/12/31；2027 起恢復 $1.50/$7.50)* | **約 750 萬** *(漲回後 375 萬)* | 年底半價優惠款（恢復原價後與 Hydrogen 同價，可直接改用 Hydrogen） |
+
+> [!TIP]
+> **有需要其他模型隨時自己找 ID 更新上去！** 模型推陳出新極快（例如開源高 CP 值的 `qwen/qwen3-coder-480b-a35b-instruct-maas`、`moonshotai/kimi-k2-thinking-maas`，或未來新版 Gemini / DeepSeek），只要去 Vertex AI Model Garden 點 Enable 並複製出 `publisher/model-id`，隨時都能直接貼進 Agent 使用，或用 `./deploy.sh --set-model 別名=publisher/model-id` 3 秒掛上去！
 
 ### 進階批次設定（`MODEL_ALIASES` 環境變數）
 
@@ -134,7 +140,7 @@ gcloud auth login
 
 - **Base URL**：`https://vertex-openai-proxy-xxxxxx.a.run.app/v1`
 - **API Key**：`sk-vertex-...`（忘記時可隨時執行 `./deploy.sh --show-key` 查詢）
-- **Model ID**：`deepseek-v4.1-flash` 或 `gemini-3.8-flash`
+- **Model ID**：`deepseek-v4.1-flash` 或 `gemini-4-hydrogen`（進階推理可填 `gemini-4-neon`）
 
 ### 用 `curl` 驗證模型清單與串流回應
 
@@ -151,7 +157,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
   -H "Authorization: Bearer ${MY_PROXY_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "gemini-3.8-flash",
+    "model": "gemini-4-hydrogen",
     "stream": true,
     "messages": [{"role": "user", "content": "用一句話介紹 Cloud Run"}]
   }'

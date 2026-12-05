@@ -489,8 +489,9 @@ import json, re, sys
 
 defaults = {
     "deepseek-v4.1-flash": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    "gemini-4-hydrogen": "google/gemini-4-hydrogen",
+    "gemini-4-neon": "google/gemini-4-neon",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
-    "gemini-3.1-pro": "google/gemini-3.1-pro-preview",
 }
 data = json.load(sys.stdin)
 url = data.get("status", {}).get("url", "")
@@ -1112,13 +1113,13 @@ if [[ -n "${GENERATED_KEY}" ]]; then
 else
   echo -e "  ${BOLD}API Key  :${NC} (existing secret reused — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
 fi
-echo -e "  ${BOLD}Model ID :${NC} deepseek-v4.1-flash   (or gemini-3.8-flash / gemini-3.1-pro)"
+echo -e "  ${BOLD}Model ID :${NC} deepseek-v4.1-flash   (or gemini-4-hydrogen / gemini-4-neon / gemini-3.8-flash)"
 echo ""
 echo "Quick test command:"
 echo "  curl -N \"${SERVICE_URL}/v1/chat/completions\" \\"
 echo "    -H \"Authorization: Bearer \${MY_PROXY_KEY:-YOUR_API_KEY}\" \\"
 echo "    -H \"Content-Type: application/json\" \\"
-echo "    -d '{\"model\":\"gemini-3.8-flash\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Say hi in one sentence\"}]}'"
+echo "    -d '{\"model\":\"gemini-4-hydrogen\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Say hi in one sentence\"}]}'"
 echo ""
 echo "Useful day-2 commands (zero Docker rebuild):"
 echo "  Add/switch model : ./deploy.sh --project ${PROJECT_ID} --set-model r1=deepseek-ai/deepseek-r1-0528-maas"
