@@ -1,0 +1,189 @@
+# 🐄💸 milk-that-vertex-10
+
+**[English](./README.md) | [繁體中文](./README.zh-TW.md)**
+
+> **把每個月的 GCP / Vertex AI 10 美金免費額度榨到一滴不剩 —— 基礎設施 $0.00 零成本、本機零 Service Account JSON 金鑰外洩風險、一組固定 API Key 打通所有 Coding Agent。**
+
+[![Run on Google Cloud](https://deploy.cloud.run/button.svg)](https://ssh.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/ToooAir/milk-that-vertex-10)
+
+---
+
+## 這個專案在幹嘛？
+
+領了 **Google Developer Program 每月 $10 美金抵用金**（或是新帳號 $300 試用金），想接進 **Cline、Roo Code、Aider、Cursor、OpenCode** 爽刷寫扣？
+
+這套架構的核心思路非常單純：**利用 Vertex AI 本身內建 OpenAI 相容端點的特性，在 Cloud Run 放一層約 130 行的「驗證轉換＋透明串流代理」**。整個代理基礎設施嚴格壓在 GCP Always Free 免費額度內，讓你的 10 美金 100% 拿去燒 Token，一毛錢都不浪費在伺服器上：
+
+```text
+[任意 Coding Agent]                [Cloud Run (Always Free)]               [Vertex AI Global]
+Cline / Roo / Aider  ──(固定 API Key)──>  FastAPI 輕量代理  ──(IAM Metadata 自動換 Token)──>  DeepSeek V4.1 Flash
+Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 3.8 / 2.5 / 3.1
+```
+
+### 為什麼自寫 130 行 FastAPI，而不是直接上 LiteLLM？
+
+如果只是為了把 GCP IAM 轉成固定 API Key，**超薄的 FastAPI + `httpx` 透明代理**在 Free Tier 下比 LiteLLM 舒服太多：
+
+| 比較項目 | `milk-that-vertex-10`（FastAPI + `httpx`） | LiteLLM Proxy |
+| :--- | :--- | :--- |
+| **Docker 映像檔大小** | **約 150 MB**（穩壓在 Artifact Registry 0.5 GB 免費額度內） | 超過 1 GB（部署第一次就破免費儲存上限） |
+| **記憶體與冷啟動** | **256 MiB RAM**、冷啟動 **< 1 秒** | 建議 1～2 GiB RAM、冷啟動 5～10 秒 |
+| **新模型相容性** | **100% 透明轉發**，完整保留 `reasoning_content` 與 Vertex 原生欄位 | 新模型常需等套件更新，偶爾會過濾未知欄位 |
+| **端點痛點修補** | 補齊 `GET /v1/models`（防 404）＋短別名映射（防漏 `publisher/` 噴 400） | 設定檔複雜，進階功能常需外掛 PostgreSQL |
+
+---
+
+## GCP Always Free 免費額度實測核對表（確保基礎設施 $0.00）
+
+> [!IMPORTANT]
+> **關鍵前提：GCP Always Free 免費額度是以「整個 Cloud Billing 帳單帳戶」合併計算**（底下綁定的所有 Project 共用額度），而非單一專案各自獨立計算。想做到**基礎設施真正 $0.00、完全不偷扣 $10 抵用金**，請確認以下實際條件：
+
+| GCP 服務 | 每月 Always Free 實際免費條件 | 本專案如何鎖死 $0.00 零費用 |
+| :--- | :--- | :--- |
+| **Cloud Run 運算** | **18 萬 vCPU-秒**、**36 萬 GiB-秒**、**200 萬次請求**（限 *Request-based* 計費模式） | `deploy.sh` 強制帶入 `--cpu-throttling`（鎖定按請求計費）＋ `--min-instances=0` ＋ `256Mi` RAM，閒置零費用。 |
+| **網路傳出流量 (Egress)** | 每月 **1 GiB** 免費網際網路傳出（**僅限北美區域發出**，不含中國與澳洲） | 預設部署在 `us-central1`，同時享有 Tier 1 運算費率與北美 1 GiB 免費傳出額度。 |
+| **Cloud Storage 儲存** | 每月 **5 GB** Standard Storage（**僅限美國 `us-central1`、`us-west1`、`us-east1` 三區**） | **隱藏細節**：`gcloud run deploy --source .` 會在同區域自動建一個 `run-sources-*` 原始碼暫存 Bucket！選 `us-central1` 才能連這個 Bucket 都 100% 免費（選亞洲/歐洲會扣不到 1 美分的儲存/傳出費）。 |
+| **Artifact Registry** | 每月 **0.5 GB** 總儲存空間（切勿開啟付費的 Container Scanning 弱點掃描） | 單張映像檔約 150 MB，且 `deploy.sh` 自動套用 `ar-cleanup-policy.json` **只保留最新 2 版**、自動清除舊版。 |
+| **Secret Manager** | 每月 **6 個有效版本**（`Enabled` + `Disabled` 合計）、**10,000 次讀取** | 只用 1 個密碼（`vertex-proxy-key`），Cloud Run 僅在冷啟動時讀取一次；使用 `--rotate-key` 換金鑰時會自動銷毀舊版（`Destroyed` 狀態不計費）。 |
+| **Cloud Build** | 每月 **2,500 分鐘**免費建置時間（預設 `e2-standard-2` 集區） | 建置一次不到 1 分鐘；日後改模型別名用 `--update-env-only` **完全不跑 Cloud Build**。 |
+| **Cloud Logging** | 每月 **50 GiB** 免費日誌額度（保留 30 天） | 僅輸出極精簡啟動與狀態紀錄，個人使用遠低於上限。 |
+
+---
+
+## 快速開始：一鍵部署（`deploy.sh`）
+
+`deploy.sh` 已針對各種 `gcloud` 環境設計防呆與冪等性（可重複執行不報錯）：
+- 自動偵測 **Google Cloud Shell** 或本機終端機環境、檢查 `gcloud` 登入狀態與專案是否已綁定帳單（Billing）。
+- 若重複部署，自動沿用既有 Service Account 與 Secret Manager 金鑰（**不會每次重跑都多塞一個 Secret 版本吃掉 6 版免費上限**）。
+- 針對環境變數使用 `gcloud` 自訂分隔符語法，自訂別名就算包含逗號、分號或 JSON 也不會炸指令。
+
+### 方式 A：免裝任何工具，直接用 GCP Cloud Shell（最推薦）
+
+打開 GCP Console 右上角的 [**Cloud Shell**](https://shell.cloud.google.com/)（已內建 `gcloud` 與認證環境），貼上：
+
+```bash
+git clone https://github.com/ToooAir/milk-that-vertex-10.git
+cd milk-that-vertex-10
+./deploy.sh
+```
+
+### 方式 B：在本機終端機執行（macOS / Linux）
+
+若本機尚未安裝 `gcloud`，macOS 可先執行 `brew install --cask google-cloud-sdk`：
+
+```bash
+gcloud auth login
+./deploy.sh --project 你的_GCP_PROJECT_ID
+```
+
+常用參數一覽：
+```bash
+./deploy.sh --help
+# -p, --project ID        指定 GCP Project ID（未填則自動抓取 gcloud 當前專案或互動詢問）
+# -r, --region REGION     指定 Cloud Run 區域（預設 us-central1，最省錢 100% Free Tier）
+# -l, --location LOC      指定 Vertex AI 端點區域（預設 global）
+# -a, --aliases STR       自訂模型別名對應字串
+#     --update-env-only   秒級更新環境變數與模型別名（免重編 Docker、零 Cloud Build 消耗）
+#     --rotate-key        重新產生 API Key 並自動銷毀舊版本（保護 Secret Manager 6 版免費上限）
+#     --show-key          從 Secret Manager 讀取並印出目前的固定 API Key
+```
+
+---
+
+## 透過環境變數自訂模型別名（免改 Code、免重建映像檔）
+
+`main.py` 原生支援透過 `MODEL_ALIASES`（或 `EXTRA_MODEL_ALIASES`）環境變數動態新增或覆寫短名稱，再也不需要為了加一個新模型去改程式碼重推 Docker！
+
+### 內建預設別名
+
+| 短名稱（Coding Agent 填這個） | 實際轉發的 Vertex AI 模型 ID |
+| :--- | :--- |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
+| `gemini-3.8-flash` | `google/gemini-3.8-flash` |
+| `gemini-2.5-flash` | `google/gemini-2.5-flash` |
+| `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
+
+*(提示：即使沒設定別名，你也可以直接在 Coding Agent 填入完整的 `publisher/model-id`，代理會 100% 原樣透傳！)*
+
+### 自訂別名語法支援
+
+支援以下兩種格式（自動識別）：
+1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model`**：
+   ```text
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;coder=qwen/qwen3-coder-maas
+   ```
+2. **JSON 物件格式**：
+   ```json
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
+   ```
+
+若希望停用內建的 4 個預設別名、只保留你自己定義的清單，可額外設定 `DISABLE_DEFAULT_ALIASES=true`。
+
+### 3 秒無痛熱更新別名（不跑 Cloud Build！）
+
+部署完成後，隨時想增減模型別名只要一行指令：
+
+```bash
+./deploy.sh \
+  --project 你的_GCP_PROJECT_ID \
+  --update-env-only \
+  --aliases "ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;flash=google/gemini-3.8-flash;pro=google/gemini-3.1-pro-preview"
+```
+
+---
+
+## 接入 Coding Agent 與測試連線
+
+部署完成後終端機會印出你的專屬連線資訊，在 **Cline、Roo Code、Aider、Cursor、OpenCode** 選擇 **OpenAI Compatible** 填入：
+
+- **Base URL**：`https://vertex-openai-proxy-xxxxxx.a.run.app/v1`
+- **API Key**：`sk-vertex-...`（忘記時可隨時執行 `./deploy.sh --show-key` 查詢）
+- **Model ID**：`gemini-3.8-flash` 或 `deepseek-v4.1-flash`
+
+### 用 `curl` 驗證模型清單與串流回應
+
+```bash
+export PROXY_URL="https://你的服務網址.a.run.app"
+export MY_PROXY_KEY="sk-vertex-你的金鑰"
+
+# 1. 驗證 /v1/models 清單（確認 Coding Agent 連線檢查不會噴 404）
+curl -s "${PROXY_URL}/v1/models" \
+  -H "Authorization: Bearer ${MY_PROXY_KEY}" | python3 -m json.tool
+
+# 2. 驗證 SSE 串流對話
+curl -N "${PROXY_URL}/v1/chat/completions" \
+  -H "Authorization: Bearer ${MY_PROXY_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-3.8-flash",
+    "stream": true,
+    "messages": [{"role": "user", "content": "用一句話介紹 Cloud Run"}]
+  }'
+```
+
+---
+
+## 最容易踩的 8 個坑（護住你的 10 美金避坑清單）
+
+1. **手癢把 `min-instances` 設成 `1` 直接吃穿免費額度**
+   只要開 1 台常駐執行個體，一個月會燒掉約 259 萬秒，瞬間衝破每月 18 萬 vCPU-秒免費上限開始扣你的 10 美金甚至刷卡。維持 `min-instances=0`，FastAPI 冷啟動不到 1 秒幾乎無感。
+2. **在 Console 網頁手動改設定時誤切到 Instance-based Billing**
+   GCP 網頁介面有時預設勾選「Instance-based billing（執行個體生命週期計費）」，導致請求結束後等待縮容的閒置時間也在算錢。`deploy.sh` 已強制加上 `--cpu-throttling` 確保只在處理請求時算秒數。
+3. **選了非美國區域部署，結果被 Cloud Storage 與傳出流量偷扣零頭**
+   雖然 `asia-east1`（台灣）與 `europe-west1` 屬於 Cloud Run Tier 1 區域，但 `--source .` 自動建立的 Cloud Storage 原始碼 Bucket **只有美國三區（`us-central1`、`us-west1`、`us-east1`）享 5 GB 免費**，且 **1 GiB 免費網路傳出僅限北美**。想追求極致 $0.00 基礎設施請維持預設 `us-central1`。
+4. **忘記清理 Artifact Registry 舊映像檔**
+   每次重新執行 `gcloud run deploy --source .` 都會留下一份約 150 MB 舊映像檔，部署四次就超過 0.5 GB 免費額度。`deploy.sh` 已自動套用保留最新 2 版的清理策略；同時切記**不要手動開啟付費的 Container Scanning**。
+5. **推理模型思考太久撞到預設 Timeout 導致「雙倍扣款」**
+   做大型重構時，DeepSeek 或 Pro 推理模型思考很容易超過 60 秒才吐出第一個字。若 Timeout 太短提前斷線，Coding Agent 自動重試會讓同一筆超大上下文**重複扣兩次輸入費**。本專案已將 `httpx` 與 Cloud Run Timeout 同步拉長至 `600` 秒。
+6. **上游報 `429` 卻被代理包成 HTTP `200` 導致 Agent 假死**
+   `main.py` 在進入 `StreamingResponse` 前會先檢查 `upstream.status_code != 200`，一旦遇到速率限制（429）或參數錯誤（400）會原封不動還原狀態碼與錯誤內容，讓 Agent 正常觸發自動退避重試。
+7. **MaaS 第三方模型沒先去 Model Garden 點「Enable」**
+   像 DeepSeek 這類合作夥伴 MaaS 模型，首次使用前必須先到 GCP Console 的 **Vertex AI Model Garden** 頁面手動點一次 **Enable** 同意條款，否則就算 IAM 權限全對也會回 `403` 或 `404`。
+8. **公開端點防呆止損 ＋ 一魚兩吃驗證法**
+   部署預設鎖定 `--max-instances=3`，建議再到 GCP Billing 設定 $5 預算通知雙重保險。首次使用第三方 MaaS 模型時，建議先跑約 $0.01 美金測試並隔天看帳單報表確認該筆贈金是否可抵扣第三方模型；萬一贈金僅限 Google 原廠模型，**這座代理完全不用重搭**——直接在 Agent 把模型改成 `gemini-3.8-flash` 或 `gemini-3.1-pro`，照樣無腦榨乾每月 10 美金！
+
+---
+
+## 授權條款
+
+[MIT License](./LICENSE)

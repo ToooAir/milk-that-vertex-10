@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Secrets & local configs (NEVER commit keys!)
+.env
+.env.local
+*.key
+*.pem
+*service-account*.json
+.proxy-api-key*
+
+# OS
+.DS_Store
+Thumbs.db

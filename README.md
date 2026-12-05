@@ -1,0 +1,178 @@
+# 🐄💸 milk-that-vertex-10
+
+**[English](./README.md) | [繁體中文](./README.zh-TW.md)**
+
+> **Squeeze every last drop of your monthly $10 Google Cloud / Vertex AI credit — with $0.00 infrastructure overhead, zero local Service Account JSON keys, and one static API key for every Coding Agent.**
+
+[![Run on Google Cloud](https://deploy.cloud.run/button.svg)](https://ssh.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/ToooAir/milk-that-vertex-10)
+
+---
+
+## Why Does This Exist?
+
+Got that sweet **$10/month Google Developer Program credit** (or $300 trial credit) sitting in your GCP Billing Account, and want to burn it inside **Cline, Roo Code, Aider, Cursor, or OpenCode**?
+
+Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoint**, *except*:
+1. It demands short-lived **GCP IAM OAuth 2.0 tokens** that expire every hour (no static `sk-...` API key).
+2. Downloading a Service Account JSON key to your laptop is a security nightmare.
+3. Its native OpenAI endpoint returns `404` on `GET /v1/models` (breaking Coding Agent connection checks) and throws `400 Malformed publisher model` if you forget the `publisher/` prefix.
+4. Deploying **LiteLLM Proxy** produces a >1 GB Docker image that immediately blows past GCP Artifact Registry's **0.5 GB Free Tier**, eats 1–2 GiB RAM, and takes 5–10s on cold starts.
+
+**`milk-that-vertex-10`** puts an ultra-thin (~130 lines) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier**:
+
+```text
+[Any Coding Agent]                 [Cloud Run (Always Free)]              [Vertex AI Global]
+Cline / Roo / Aider  ──(Static Key)──> FastAPI Micro-Proxy ──(IAM Metadata)──> DeepSeek V4.1 Flash
+Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 3.8 / 2.5 / 3.1
+```
+
+### Why ~130 Lines of FastAPI Instead of LiteLLM?
+
+| Metric | `milk-that-vertex-10` (FastAPI + `httpx`) | LiteLLM Proxy |
+| :--- | :--- | :--- |
+| **Docker Image Size** | **~150 MB** (safely inside Artifact Registry's 0.5 GB Free Tier) | > 1 GB (exceeds Free Tier on your very first deploy) |
+| **RAM & Cold Start** | **256 MiB RAM**, cold start **< 1 second** | 1–2 GiB RAM, cold start 5–10 seconds |
+| **Model Compatibility** | **100% transparent pass-through** (preserves `reasoning_content` & new Vertex fields) | Frequently strips unknown fields until upstream updates |
+| **Maintenance** | Single Python file, zero database dependencies | Complex YAML config; advanced features require Postgres |
+
+---
+
+## Verified GCP Always Free Tier Breakdown (Zero Infra Cost)
+
+> [!IMPORTANT]
+> **GCP Always Free limits apply per Cloud Billing Account (shared across all projects linked to it)**, not per individual project. Keep the rules below in mind so **100% of your $10 credit goes purely to LLM tokens**:
+
+| GCP Service | Always Free Monthly Allowance | How `milk-that-vertex-10` Stays at $0.00 |
+| :--- | :--- | :--- |
+| **Cloud Run** | **180,000 vCPU-sec**, **360,000 GiB-sec**, **2M requests** *(Request-based billing)* | Explicitly passes `--cpu-throttling` + `--min-instances=0` + `256Mi` RAM. Zero cost while idle. |
+| **Network Egress** | **1 GiB/month** outbound from **North America** *(excl. China/Australia)* | Defaults to `us-central1` (Tier 1 compute + NA free egress). |
+| **Cloud Storage** | **5 GB-months** Standard Storage in **`us-central1`, `us-west1`, `us-east1` ONLY** | `gcloud run deploy --source .` creates a `run-sources-*` bucket in your chosen region — sticking to `us-central1` keeps this bucket 100% free! |
+| **Artifact Registry** | **0.5 GB** total storage *(Container Scanning must stay disabled)* | ~150 MB image + automated `ar-cleanup-policy.json` retains only the **latest 2 versions**. |
+| **Secret Manager** | **6 active versions** (`Enabled` + `Disabled`), **10,000 read ops** | Uses 1 secret (`vertex-proxy-key`). Cloud Run reads it only on cold start; `deploy.sh --rotate-key` auto-destroys old versions (`Destroyed` versions cost $0). |
+| **Cloud Build** | **2,500 build-minutes/month** (`e2-standard-2` default pool) | Each build takes < 1 minute. Updating aliases via `--update-env-only` uses **0 build minutes**. |
+| **Cloud Logging** | **50 GiB/month** (`_Default` bucket, 30-day retention) | Minimal structured startup/request logs. |
+
+---
+
+## Quick Start: One-Click Deployment (`deploy.sh`)
+
+`deploy.sh` automatically checks your `gcloud` environment (Cloud Shell vs. local terminal), verifies authentication & billing status, creates a least-privilege Service Account, manages Secret Manager keys idempotently, deploys Cloud Run with strict Free Tier flags, and applies Artifact Registry cleanup rules.
+
+### Option A: Zero-Install via Google Cloud Shell (Recommended)
+
+Open [**Google Cloud Shell**](https://shell.cloud.google.com/) in the top-right corner of GCP Console (`gcloud` and `openssl` are pre-installed) and run:
+
+```bash
+git clone https://github.com/ToooAir/milk-that-vertex-10.git
+cd milk-that-vertex-10
+./deploy.sh
+```
+
+### Option B: Local Terminal (`macOS` / `Linux`)
+
+Make sure [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) is installed (`brew install --cask google-cloud-sdk` on macOS):
+
+```bash
+gcloud auth login
+./deploy.sh --project YOUR_GCP_PROJECT_ID
+```
+
+---
+
+## Customizing Model Aliases via Environment Variables
+
+You never need to edit `main.py` or rebuild the Docker image just to add or rename models!
+
+### Built-in Default Aliases
+
+| Short Alias (in Coding Agent) | Mapped Vertex AI Model ID |
+| :--- | :--- |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` |
+| `gemini-3.8-flash` | `google/gemini-3.8-flash` |
+| `gemini-2.5-flash` | `google/gemini-2.5-flash` |
+| `gemini-3.1-pro` | `google/gemini-3.1-pro-preview` |
+
+*(You can also pass any full `publisher/model-id` directly from your Coding Agent without registering an alias!)*
+
+### Adding or Overriding Aliases (`MODEL_ALIASES`)
+
+`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats:
+1. **Semicolon / comma / newline separated `alias=publisher/model` pairs** *(semicolons recommended)*:
+   ```text
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;coder=qwen/qwen3-coder-maas
+   ```
+2. **JSON object**:
+   ```json
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
+   ```
+
+Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases.
+
+### Instant Alias Update (Zero Rebuild, Zero Cloud Build Minutes!)
+
+```bash
+./deploy.sh \
+  --project YOUR_GCP_PROJECT_ID \
+  --update-env-only \
+  --aliases "ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;flash=google/gemini-3.8-flash"
+```
+
+---
+
+## Connecting Your Coding Agent
+
+Once deployed, configure **Cline / Roo Code / Aider / Cursor / OpenCode** under **OpenAI Compatible**:
+
+- **Base URL**: `https://vertex-openai-proxy-xxxxxx.a.run.app/v1`
+- **API Key**: `sk-vertex-...` *(printed at the end of `./deploy.sh`, or retrieve anytime via `./deploy.sh --show-key`)*
+- **Model ID**: `gemini-3.8-flash` or `deepseek-v4.1-flash`
+
+### Verify with `curl`
+
+```bash
+export PROXY_URL="https://your-service-url.a.run.app"
+export MY_PROXY_KEY="sk-vertex-your-key"
+
+# 1. Check /v1/models endpoint
+curl -s "${PROXY_URL}/v1/models" \
+  -H "Authorization: Bearer ${MY_PROXY_KEY}" | python3 -m json.tool
+
+# 2. Test SSE streaming chat completion
+curl -N "${PROXY_URL}/v1/chat/completions" \
+  -H "Authorization: Bearer ${MY_PROXY_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-3.8-flash",
+    "stream": true,
+    "messages": [{"role": "user", "content": "Introduce Cloud Run in one sentence."}]
+  }'
+```
+
+---
+
+## The 7 Deadly Pitfalls (How Not to Blow Your $10)
+
+1. **Setting `min-instances=1` eats the entire Free Tier**
+   Keeping 1 warm instance running 24/7 burns ~2.59M seconds/month, blowing past the 180k vCPU-sec free cap and draining your $10 credit. Keep `min-instances=0` — FastAPI cold-starts in < 1s.
+2. **Deploying outside `us-central1` / `us-west1` / `us-east1` leaks pennies**
+   While `asia-east1` and `europe-west1` are Tier 1 for Cloud Run compute, Cloud Storage's 5 GB Free Tier is **US-only** and the 1 GiB free egress is **North America-only**. Stick to `us-central1` for true $0.00 infra.
+3. **Forgetting `--cpu-throttling` (Instance-based vs. Request-based billing)**
+   GCP Console's web UI often defaults new services to *Instance-based billing* (charging CPU while idle before scale-down). `deploy.sh` explicitly enforces `--cpu-throttling` for Request-based billing.
+4. **Skipping Artifact Registry image cleanup**
+   Every `gcloud run deploy --source .` leaves a ~150 MB image in `cloud-run-source-deploy`. Four deploys = 600 MB > 0.5 GB Free Tier. `deploy.sh` automatically applies `ar-cleanup-policy.json` (keeps latest 2). Also, never enable paid Container Vulnerability Scanning.
+5. **Reasoning model timeouts causing double-billing**
+   DeepSeek / Pro reasoning models can think for >60s before emitting the first token on giant refactors. If Cloud Run or `httpx` times out early, your Coding Agent auto-retries and **bills you twice for the massive input prompt**. Both timeouts are set to `600s`.
+6. **Wrapping upstream `429` errors inside HTTP `200` SSE streams**
+   Naive streaming proxies open `StreamingResponse` before checking upstream status, causing Coding Agents to hang instead of backing off on rate limits. `main.py` inspects `upstream.status_code != 200` *before* streaming and forwards raw error codes faithfully.
+7. **Forgetting to click "Enable" in Vertex AI Model Garden (MaaS models)**
+   Third-party MaaS models like DeepSeek require clicking **Enable** once in GCP Console's **Vertex AI Model Garden** to accept partner terms, otherwise Vertex returns `403`/`404`. Also run a $0.01 test first and check Billing Reports the next day to verify whether your specific promotional credit covers third-party MaaS models — if not, switch the model ID to `gemini-3.8-flash` or `gemini-3.1-pro` on the exact same proxy!
+
+---
+
+## Manual Step-by-Step Reference
+
+Prefer running raw `gcloud` commands yourself instead of `./deploy.sh`? Expand the commands inside [`deploy.sh`](./deploy.sh) — every step is plain, auditable `gcloud` CLI with zero magic wrappers.
+
+## License
+
+[MIT](./LICENSE)
