@@ -192,7 +192,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    - **符合折抵資格（第一方 MaaS 或自行代管）✅**：凡提供依 Token 計費的**隨收隨付（Pay-as-you-go）MaaS 定價**（例如透過 Vertex AI API 直接呼叫的 **DeepSeek**、Llama、Claude 以及 Google 自家 Gemini 系列），用量皆直接計為 Google Cloud 基礎架構用量，**完全適用 $10 促銷抵用額**！
    - **不符合資格（第三方 Marketplace）❌**：若模型需要透過 **Google Cloud Marketplace** 訂閱外部軟體廠商授權或第三方 SaaS 合約，該筆屬於第三方費用，無法以促銷抵用額折抵。
    - **安全與花費封頂保護建議**：
-     - `deploy.sh` 開箱即套用多層防護：**預設開啟 `STRICT_MODELS=true` 白名單**、**自訂最小權限 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、預設鎖定 `--max-instances=1` 與 `--concurrency=20`、關閉公開 `/docs` 與 `/openapi.json`、單次請求 body 上限 16 MiB、鎖定 base image digest 與套件 SHA-256 hash，並以 `.gcloudignore` 嚴格限定只上傳 3 個建置檔案。
+     - `deploy.sh` 開箱即套用多層防護：**預設開啟 `STRICT_MODELS=true` 白名單**、**自訂最小權限 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、預設鎖定 `--max-instances=1` 與 `--concurrency=20`、擋掉 `n > 1` 倍數放大請求（`MAX_COMPLETION_N=1`）、關閉公開 `/docs` 與 `/openapi.json`、單次請求 body 上限 8 MiB、鎖定 base image digest 與無已知 CVE 的套件 SHA-256 hash，並以 `.gcloudignore` 嚴格限定只上傳 3 個建置檔案。*（若從舊版升級，請執行一次完整 `./deploy.sh --strict-models` 以遷移最小權限角色並開啟白名單。）*
      - 強烈建議**手動到 GCP Billing 建立兩組預算告警**（`deploy.sh` 刻意不越權修改你的帳單帳戶，請自行設定並確認收件信箱）：
        - **額度追蹤（不計入抵用金／原價）**：設 **$10**（50% / 80% / 100% 通知），掌握本月免費額度已用比例。
        - **信用卡防漏財（計入抵用金／扣除後實付）**：設 **$1**（50% / 100% 通知），正常折抵時實付 `$0` 不會吵你，但只要超額或某模型突然不能折抵開始真的刷卡立刻警報！

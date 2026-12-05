@@ -39,6 +39,7 @@ CLOUD_RUN_TIMEOUT_EXPLICIT=false
 DISABLE_DEFAULTS_EXPLICIT=false
 STRICT_MODELS_EXPLICIT=false
 MAX_REQUEST_BYTES_EXPLICIT=false
+MAX_COMPLETION_N_EXPLICIT=false
 
 [[ -n "${GCP_LOCATION+x}" ]]            && LOCATION_EXPLICIT=true
 [[ -n "${MODEL_ALIASES+x}" ]]           && ALIASES_EXPLICIT=true
@@ -47,6 +48,7 @@ MAX_REQUEST_BYTES_EXPLICIT=false
 [[ -n "${DISABLE_DEFAULT_ALIASES+x}" ]] && DISABLE_DEFAULTS_EXPLICIT=true
 [[ -n "${STRICT_MODELS+x}" ]]           && STRICT_MODELS_EXPLICIT=true
 [[ -n "${MAX_REQUEST_BYTES+x}" ]]       && MAX_REQUEST_BYTES_EXPLICIT=true
+[[ -n "${MAX_COMPLETION_N+x}" ]]        && MAX_COMPLETION_N_EXPLICIT=true
 
 # Crash-proof .env loader (handles missing EOF newline, CRLF, 'export ', quotes, inline comments)
 trim_ws() {
@@ -70,7 +72,7 @@ if [[ -f ".env" ]]; then
     v="$(trim_ws "${trimmed#*=}")"
     [[ "${k}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     case "${k}" in
-      PROJECT_ID|GCP_PROJECT_ID|REGION|GCP_LOCATION|SERVICE_NAME|SA_NAME|BUILD_SA_NAME|RUNTIME_ROLE_ID|SECRET_NAME|MAX_INSTANCES|CONCURRENCY|UPSTREAM_READ_TIMEOUT|CLOUD_RUN_TIMEOUT|MODEL_ALIASES|EXTRA_MODEL_ALIASES|DISABLE_DEFAULT_ALIASES|STRICT_MODELS|MAX_REQUEST_BYTES|PROXY_API_KEY)
+      PROJECT_ID|GCP_PROJECT_ID|REGION|GCP_LOCATION|SERVICE_NAME|SA_NAME|BUILD_SA_NAME|RUNTIME_ROLE_ID|SECRET_NAME|MAX_INSTANCES|CONCURRENCY|UPSTREAM_READ_TIMEOUT|CLOUD_RUN_TIMEOUT|MODEL_ALIASES|EXTRA_MODEL_ALIASES|DISABLE_DEFAULT_ALIASES|STRICT_MODELS|MAX_REQUEST_BYTES|MAX_COMPLETION_N|PROXY_API_KEY)
         ;;
       *)
         warn "Ignoring unsupported .env variable: ${k}"
@@ -94,6 +96,7 @@ if [[ -f ".env" ]]; then
         DISABLE_DEFAULT_ALIASES) DISABLE_DEFAULTS_EXPLICIT=true ;;
         STRICT_MODELS)           STRICT_MODELS_EXPLICIT=true ;;
         MAX_REQUEST_BYTES)       MAX_REQUEST_BYTES_EXPLICIT=true ;;
+        MAX_COMPLETION_N)        MAX_COMPLETION_N_EXPLICIT=true ;;
       esac
     fi
   done < ".env"
@@ -115,7 +118,8 @@ CLOUD_RUN_TIMEOUT="${CLOUD_RUN_TIMEOUT:-1800}"
 MODEL_ALIASES="${MODEL_ALIASES:-}"
 DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES:-false}"
 STRICT_MODELS="${STRICT_MODELS:-true}"
-MAX_REQUEST_BYTES="${MAX_REQUEST_BYTES:-16777216}"
+MAX_REQUEST_BYTES="${MAX_REQUEST_BYTES:-8388608}"
+MAX_COMPLETION_N="${MAX_COMPLETION_N:-1}"
 
 ROTATE_KEY=false
 FORCE_REBUILD=false
@@ -242,6 +246,11 @@ fi
 
 if [[ ! "${MAX_REQUEST_BYTES}" =~ ^[0-9]+$ ]] || (( MAX_REQUEST_BYTES < 1024 )); then
   err "MAX_REQUEST_BYTES must be an integer >= 1024 (got '${MAX_REQUEST_BYTES}')."
+  exit 1
+fi
+
+if [[ ! "${MAX_COMPLETION_N}" =~ ^[0-9]+$ ]] || (( MAX_COMPLETION_N < 1 )); then
+  err "MAX_COMPLETION_N must be a positive integer (got '${MAX_COMPLETION_N}')."
   exit 1
 fi
 
@@ -607,6 +616,7 @@ SUMMARY_INFO="$(
   DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES}" \
   STRICT_MODELS="${STRICT_MODELS}" \
   MAX_REQUEST_BYTES="${MAX_REQUEST_BYTES}" \
+  MAX_COMPLETION_N="${MAX_COMPLETION_N}" \
   MODEL_ALIASES="${MODEL_ALIASES}" \
   SET_MODELS_RAW="${SET_MODELS_RAW}" \
   REMOVE_MODELS_RAW="${REMOVE_MODELS_RAW}" \
@@ -616,6 +626,7 @@ SUMMARY_INFO="$(
   DISABLE_DEFAULTS_EXPLICIT="${DISABLE_DEFAULTS_EXPLICIT}" \
   STRICT_MODELS_EXPLICIT="${STRICT_MODELS_EXPLICIT}" \
   MAX_REQUEST_BYTES_EXPLICIT="${MAX_REQUEST_BYTES_EXPLICIT}" \
+  MAX_COMPLETION_N_EXPLICIT="${MAX_COMPLETION_N_EXPLICIT}" \
   CLEAR_ALIASES="${CLEAR_ALIASES}" \
   SERVICE_EXISTS="${SERVICE_EXISTS}" \
   python3 - "${TMP_EXISTING_JSON}" "${TMP_ENV_FILE}" <<'PYEOF'
@@ -669,6 +680,9 @@ if os.environ["STRICT_MODELS_EXPLICIT"] == "true" or "STRICT_MODELS" not in env_
 
 if os.environ["MAX_REQUEST_BYTES_EXPLICIT"] == "true":
     env_map["MAX_REQUEST_BYTES"] = str(os.environ["MAX_REQUEST_BYTES"])
+
+if os.environ["MAX_COMPLETION_N_EXPLICIT"] == "true":
+    env_map["MAX_COMPLETION_N"] = str(os.environ["MAX_COMPLETION_N"])
 
 if os.environ["CLEAR_ALIASES"] == "true":
     env_map.pop("MODEL_ALIASES", None)
@@ -769,6 +783,12 @@ else
 fi
 echo "  Mode             : ${MODE_DESC}"
 echo ""
+
+if [[ "${SERVICE_EXISTS}" == "true" && "${EFFECTIVE_STRICT}" != "true" && "${STRICT_MODELS_EXPLICIT}" == "false" ]]; then
+  warn "Existing Cloud Run service has STRICT_MODELS=${EFFECTIVE_STRICT} (model allowlist is OFF)."
+  warn "Pass '--strict-models' to upgrade to the secure allowlist default."
+  echo ""
+fi
 
 if [[ "${AUTO_YES}" == "false" && -t 0 ]]; then
   read -r -p "Proceed? [Y/n] " CONFIRM
@@ -934,6 +954,12 @@ else
   if [[ "${ROLE_DELETED}" == "True" || "${ROLE_DELETED}" == "true" ]]; then
     info "Restoring previously deleted custom IAM role '${RUNTIME_ROLE_ID}'..."
     gcloud iam roles undelete "${RUNTIME_ROLE_ID}" --project "${PROJECT_ID}" --quiet >/dev/null
+  fi
+  EXISTING_ROLE_PERMS="$(gcloud iam roles describe "${RUNTIME_ROLE_ID}" --project "${PROJECT_ID}" --format="value(includedPermissions)" 2>/dev/null || true)"
+  if [[ -n "${EXISTING_ROLE_PERMS}" && "${EXISTING_ROLE_PERMS}" != "aiplatform.endpoints.predict" ]]; then
+    err "Existing custom IAM role '${RUNTIME_ROLE_FULL}' has other permissions (${EXISTING_ROLE_PERMS})."
+    err "Refusing to overwrite it — choose an unused RUNTIME_ROLE_ID or inspect the role first."
+    exit 1
   fi
   gcloud iam roles update "${RUNTIME_ROLE_ID}" \
     --project "${PROJECT_ID}" \

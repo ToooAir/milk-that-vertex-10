@@ -39,7 +39,8 @@ LOCATION = validate_location(os.environ.get("GCP_LOCATION", "global") or "global
 PROXY_API_KEY_BYTES = os.environ["PROXY_API_KEY"].encode("utf-8")
 READ_TIMEOUT = float(os.environ.get("UPSTREAM_READ_TIMEOUT", "600"))
 STRICT_MODELS = _is_truthy(os.environ.get("STRICT_MODELS", "true"))
-MAX_REQUEST_BYTES = int(os.environ.get("MAX_REQUEST_BYTES", str(16 * 1024 * 1024)))
+MAX_REQUEST_BYTES = int(os.environ.get("MAX_REQUEST_BYTES", str(8 * 1024 * 1024)))
+MAX_COMPLETION_N = int(os.environ.get("MAX_COMPLETION_N", "1"))
 TOKEN_REFRESH_BUFFER = datetime.timedelta(minutes=5)
 
 if LOCATION == "global":
@@ -149,13 +150,14 @@ async def get_access_token(app: FastAPI, force_refresh: bool = False) -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(
-        "Starting proxy project=%s location=%s aliases=%d strict_models=%s read_timeout=%ss max_request_bytes=%d",
+        "Starting proxy project=%s location=%s aliases=%d strict_models=%s read_timeout=%ss max_request_bytes=%d max_n=%d",
         PROJECT_ID,
         LOCATION,
         len(MODEL_ALIASES),
         STRICT_MODELS,
         READ_TIMEOUT,
         MAX_REQUEST_BYTES,
+        MAX_COMPLETION_N,
     )
     app.state.credentials = None
     app.state.client = httpx.AsyncClient(
@@ -307,6 +309,14 @@ async def chat_completions(request: Request):
             detail=f"Model '{raw_model}' is not allowed (STRICT_MODELS=true)",
         )
 
+    raw_n = payload.get("n")
+    if raw_n is not None:
+        if isinstance(raw_n, bool) or not isinstance(raw_n, int) or raw_n < 1 or raw_n > MAX_COMPLETION_N:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Field 'n' must be an integer between 1 and {MAX_COMPLETION_N}",
+            )
+
     payload["model"] = MODEL_ALIASES.get(raw_model, raw_model)
     client: httpx.AsyncClient = request.app.state.client
 
@@ -360,14 +370,16 @@ async def chat_completions(request: Request):
         except httpx.TimeoutException as exc:
             if upstream is not None:
                 await upstream.aclose()
+            logger.warning("Vertex AI upstream stream timed out: %s", exc)
             return openai_error_response(
-                504, f"Vertex AI upstream timed out: {exc}", "upstream_timeout"
+                504, "Vertex AI upstream timed out", "upstream_timeout"
             )
         except httpx.RequestError as exc:
             if upstream is not None:
                 await upstream.aclose()
+            logger.warning("Vertex AI upstream stream connection error: %s", exc)
             return openai_error_response(
-                502, f"Vertex AI upstream connection error: {exc}", "upstream_error"
+                502, "Vertex AI upstream connection error", "upstream_error"
             )
         except BaseException:
             if upstream is not None:
@@ -400,12 +412,14 @@ async def chat_completions(request: Request):
             "iam_auth_error",
         )
     except httpx.TimeoutException as exc:
+        logger.warning("Vertex AI upstream request timed out: %s", exc)
         return openai_error_response(
-            504, f"Vertex AI upstream timed out: {exc}", "upstream_timeout"
+            504, "Vertex AI upstream timed out", "upstream_timeout"
         )
     except httpx.RequestError as exc:
+        logger.warning("Vertex AI upstream request connection error: %s", exc)
         return openai_error_response(
-            502, f"Vertex AI upstream connection error: {exc}", "upstream_error"
+            502, "Vertex AI upstream connection error", "upstream_error"
         )
 
     return Response(
