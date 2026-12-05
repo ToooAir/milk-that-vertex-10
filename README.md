@@ -161,34 +161,36 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 ---
 
-## The 7 Deadly Pitfalls (How Not to Blow Your $10)
+## Billing & Spend Guardrails
 
-1. **Setting `min-instances=1` eats the entire Free Tier**
-   Keeping 1 warm instance running 24/7 burns ~2.59M seconds/month, blowing past the 180k vCPU-sec free cap and draining your $10 credit. Keep `min-instances=0` — lightweight FastAPI cold-starts in ~1–2s.
-2. **Deploying outside `us-central1` / `us-west1` / `us-east1` leaks pennies**
-   While `asia-east1` and `europe-west1` are Tier 1 for Cloud Run compute, Cloud Storage's 5 GB Free Tier is **US-only** and the 1 GiB free egress is **North America-only**. Stick to `us-central1` for true $0.00 infra.
-3. **Forgetting `--cpu-throttling` (Instance-based vs. Request-based billing)**
-   GCP Console's web UI often defaults new services to *Instance-based billing* (charging CPU while idle before scale-down). `deploy.sh` explicitly enforces `--cpu-throttling` for Request-based billing.
-4. **Skipping Artifact Registry image cleanup**
-   Every `gcloud run deploy --source .` leaves a ~150 MB image in `cloud-run-source-deploy`. Four deploys = 600 MB > 0.5 GB Free Tier. `deploy.sh` merges package-scoped cleanup rules (`packageNamePrefixes: ["vertex-openai-proxy"]`, keeps latest 2) while preserving any existing cleanup rules from your other Cloud Run services. Also, never enable paid Container Vulnerability Scanning.
-5. **Reasoning model timeouts causing double-billing**
-   DeepSeek / Pro reasoning models can think for >60s before emitting the first token, and massive refactors can stream for >10 minutes. Note that the two timeouts have distinct meanings: `UPSTREAM_READ_TIMEOUT` (`600s` default) bounds max idle silence between chunks/TTFB, while Cloud Run `--timeout` (`1800s` default on new deploys, configurable up to `3600s`; pass `--timeout 1800` explicitly if upgrading an older deployment) bounds total wall-clock request duration so long streams aren't cut off mid-flight and retried (which would double-bill the input prompt).
-6. **Wrapping upstream `429` errors inside HTTP `200` SSE streams**
-   Naive streaming proxies open `StreamingResponse` before checking upstream status, causing Coding Agents to hang instead of backing off on rate limits. `main.py` inspects `upstream.status_code != 200` *before* streaming and forwards raw error codes faithfully.
-7. **Model Garden Credit Eligibility (Pay-as-you-go MaaS ✅ vs. 3P Marketplace ❌) & Spend Guardrails**
-   - First, click **Enable** once in GCP Console's **Vertex AI Model Garden** for partner MaaS models like DeepSeek, otherwise Vertex returns `403`/`404`.
-   - **How Google Developer Program $10 Credits Apply**: Credits cover `CLOUD` and `GEO` first-party Google Cloud services (including Vertex AI):
-     - **Covered (1P MaaS & Self-Hosted) ✅**: Token-billed **Pay-as-you-go MaaS** models invoked via Vertex AI API (including **DeepSeek**, Llama, Claude, and Google's own Gemini models) are billed directly as Google Cloud infrastructure usage and **ARE covered by your $10 credit**!
-     - **Excluded (3P Cloud Marketplace) ❌**: Models or SaaS offerings that require subscribing to an external vendor license/contract through **Google Cloud Marketplace** are billed as third-party charges and cannot use promotional credits.
-   - **Spend & Security Guardrails**:
-     - `deploy.sh` hardens the service out of the box: **strict model allowlist enabled (`STRICT_MODELS=true`)**, **custom prediction-only IAM role (`aiplatform.endpoints.predict` only — cannot launch GPU training jobs or deploy endpoints)**, `--max-instances=1` / `--concurrency=20`, blocks `n > 1` cost-multiplier requests (`MAX_COMPLETION_N=1`), disabled `/docs` & `/openapi.json`, 8 MiB request body cap, pinned image digest & SHA-256 hashed dependencies (0 known CVEs), and a 3-file allowlist `.gcloudignore`. *(If upgrading from an older deployment, run one full `./deploy.sh --strict-models` to migrate IAM and enable the allowlist.)*
-     - **Manually create two GCP Billing Budgets** (`deploy.sh` intentionally never mutates your Billing Account so you stay in full control of recipients and scope):
-       - **Credit Tracker (gross spend / exclude credits)**: set to **$10** (50% / 80% / 100% alerts) to track how much of your monthly $10 credit remains.
-       - **Credit-Card Tripwire (net spend / include credits)**: set to **$1** (50% / 100% alerts) — stays silent at `$0` net while credits cover usage, and alerts immediately if you exceed $10 or a model stops qualifying for credits!
-     - **Hard Cap & Public URL Trade-off**: Budgets send email alerts only and do not hard-stop billing; for a true hard cap, lower per-minute Vertex AI quotas under **IAM & Admin -> Quotas**. Also note that any public Cloud Run URL still counts unauthenticated `401` requests toward the 2M/month Free Tier (adding Cloud Armor costs $18+/mo) — keep your random `*.run.app` URL private, or disable public access and tunnel locally with `gcloud run services proxy` if you want zero public exposure.
+### Model Garden Credit Eligibility (Pay-as-you-go MaaS ✅ vs. 3P Marketplace ❌)
+
+Google Developer Program $10 credits apply to `CLOUD` and `GEO` first-party Google Cloud services (including Vertex AI):
+
+- **Covered (1P Pay-as-you-go MaaS & Self-Hosted) ✅**: Token-billed **Pay-as-you-go MaaS** models invoked via Vertex AI API (including **DeepSeek**, Llama, Claude, and Google's own Gemini models) are billed directly as Google Cloud infrastructure usage and **are covered by your $10 credit**. *(Remember to click **Enable** once in Model Garden for partner MaaS models.)*
+- **Excluded (3P Cloud Marketplace) ❌**: Models or SaaS offerings that require subscribing to an external vendor license/contract through **Google Cloud Marketplace** are billed as third-party charges and cannot use promotional credits.
+
+### Recommended Manual Protections
+
+`deploy.sh` intentionally never mutates your Billing Account or Quotas. Configure these two guardrails manually in GCP Console:
+
+1. **Dual Billing Budgets (Billing -> Budgets & alerts)**:
+   - **Credit Tracker (gross spend / exclude credits)**: set to **$10** (50% / 80% / 100% alerts) to track remaining monthly credit.
+   - **Credit-Card Tripwire (net spend / include credits)**: set to **$1** (50% / 100% alerts) — stays silent at `$0` net while credits cover usage, and alerts immediately if you exceed $10 or a model stops qualifying for credits.
+2. **True Hard Spend Cap (IAM & Admin -> Quotas)**:
+   - Billing Budgets send email alerts only and do **not** stop billing. For a true hard cap, lower your per-minute Vertex AI RPM/TPM quotas under **IAM & Admin -> Quotas**.
 
 > [!WARNING]
-> **Billing Policy Disclaimer (Use at Your Own Risk)**: Google Cloud may modify promotional credit terms, Free Tier limits, or Model Garden MaaS SKU classifications at any time without prior notice. If a model stops qualifying for credit coverage one day, **your linked payment method will be charged directly**. Always run a tiny test first, check **GCP Console -> Billing -> Reports** (confirm the *Credits* deduction column applies), and **manually configure the dual Budgets & Alerts above in GCP Billing** so you are notified immediately of unexpected spend!
+> **Billing Policy Disclaimer (Use at Your Own Risk)**: Google Cloud may modify promotional credit terms, Free Tier limits, or Model Garden MaaS SKU classifications at any time without prior notice. If a model stops qualifying for credit coverage, **your linked payment method will be charged directly**. Always run a tiny test first, check **GCP Console -> Billing -> Reports** (confirm the *Credits* deduction column applies), and configure the dual Budgets & Alerts above.
+
+---
+
+## Security & Operational Notes
+
+- **Hardened by Default**: `deploy.sh` provisions a **custom prediction-only IAM role (`aiplatform.endpoints.predict` only — cannot launch GPU training jobs or deploy endpoints)**, enables **`STRICT_MODELS=true`** allowlisting, caps scaling to `--max-instances=1` / `--concurrency=20`, blocks `n > 1` cost-multiplier requests (`MAX_COMPLETION_N=1`), caps JSON request bodies at `8 MiB`, disables public `/docs` & `/openapi.json`, pins the container base image digest + 0-CVE SHA-256 hashed dependencies, and restricts source uploads to 3 files via `.gcloudignore`. *(If upgrading from an older install, run one full `./deploy.sh --strict-models` to migrate IAM and enable the allowlist.)*
+- **Public URL Trade-off**: Any internet-facing Cloud Run URL counts unauthenticated `401` requests toward the 2M/month Free Tier (adding Cloud Armor costs $18+/mo). Keep your random `*.run.app` URL private — or disable public access and tunnel locally via `gcloud run services proxy` for zero public exposure.
+- **Avoid Manual Console Drift**: If you edit the service in GCP Console later, never set `min-instances >= 1`, never switch from Request-based (`--cpu-throttling`) to Instance-based billing, and never enable paid Artifact Registry Container Scanning.
+- **Long Reasoning Streams**: Default timeouts (`UPSTREAM_READ_TIMEOUT=600s` per chunk / `--timeout=1800s` total) and pre-stream HTTP status inspection (`429`/`400` forwarded raw before opening SSE) prevent mid-stream disconnects and Agent retries that would double-bill large prompts.
 
 ---
 

@@ -171,35 +171,36 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 ---
 
-## 最容易踩的 8 個坑（護住你的 10 美金避坑清單）
+## 抵用金折抵準則與花費止損
 
-1. **手癢把 `min-instances` 設成 `1` 直接吃穿免費額度**
-   只要開 1 台常駐執行個體，一個月會燒掉約 259 萬秒，瞬間衝破每月 18 萬 vCPU-秒免費上限開始扣你的 10 美金甚至刷卡。維持 `min-instances=0`，輕量 FastAPI 冷啟動約 1～2 秒幾乎無感。
-2. **在 Console 網頁手動改設定時誤切到 Instance-based Billing**
-   GCP 網頁介面有時預設勾選「Instance-based billing（執行個體生命週期計費）」，導致請求結束後等待縮容的閒置時間也在算錢。`deploy.sh` 已強制加上 `--cpu-throttling` 確保只在處理請求時算秒數。
-3. **選了非美國區域部署，結果被 Cloud Storage 與傳出流量偷扣零頭**
-   雖然 `asia-east1`（台灣）與 `europe-west1` 屬於 Cloud Run Tier 1 區域，但 `--source .` 自動建立的 Cloud Storage 原始碼 Bucket **只有美國三區（`us-central1`、`us-west1`、`us-east1`）享 5 GB 免費**，且 **1 GiB 免費網路傳出僅限北美**。想追求極致 $0.00 基礎設施請維持預設 `us-central1`。
-4. **忘記清理 Artifact Registry 舊映像檔**
-   每次重新執行 `gcloud run deploy --source .` 都會留下一份約 150 MB 舊映像檔，部署四次就超過 0.5 GB 免費額度。`deploy.sh` 已自動以 `packageNamePrefixes` 限定只清理本服務舊版（保留最新 2 版），且會無損合併保留同倉庫其他服務既有的清理規則；同時切記**不要手動開啟付費的 Container Scanning**。
-5. **推理模型思考或長串流撞到 Timeout 導致「雙倍扣款」**
-   注意兩個 Timeout 的語意不同：`UPSTREAM_READ_TIMEOUT`（預設 `600` 秒）管的是「首字思考等待／兩個 chunk 之間最長無回應時間」；Cloud Run 的 `--timeout`（新部署預設拉高為 `1800` 秒，最高可設 `3600` 秒；若為既有服務升級會保留原值，可手動加 `--timeout 1800` 更新）管的則是「整筆請求從頭到尾的總時長上限」。分開設定可避免大型重構串流超過 10 分鐘被硬斷線、觸發 Agent 自動重試而**重複扣兩次超大上下文輸入費**。
-6. **上游報 `429` 卻被代理包成 HTTP `200` 導致 Agent 假死**
-   `main.py` 在進入 `StreamingResponse` 前會先檢查 `upstream.status_code != 200`，一旦遇到速率限制（429）或參數錯誤（400）會原封不動還原狀態碼與錯誤內容，讓 Agent 正常觸發自動退避重試。
-7. **MaaS 第三方模型沒先去 Model Garden 點「Enable」**
-   像 DeepSeek 這類合作夥伴 MaaS 模型，首次使用前必須先到 GCP Console 的 **Vertex AI Model Garden** 頁面手動點一次 **Enable** 同意條款，否則就算 IAM 權限全對也會回 `403` 或 `404`。
-8. **Model Garden 抵用金折抵準則（隨收隨付 MaaS 適用 ✅ vs. Marketplace 排除 ❌）＋止損防護**
-   Google Developer Program 進階權益抵用金廣泛適用於 `CLOUD` 與 `GEO` 第一方 Google Cloud 平台服務（包含 Vertex AI），判斷模型能否折抵的方式如下：
-   - **符合折抵資格（第一方 MaaS 或自行代管）✅**：凡提供依 Token 計費的**隨收隨付（Pay-as-you-go）MaaS 定價**（例如透過 Vertex AI API 直接呼叫的 **DeepSeek**、Llama、Claude 以及 Google 自家 Gemini 系列），用量皆直接計為 Google Cloud 基礎架構用量，**完全適用 $10 促銷抵用額**！
-   - **不符合資格（第三方 Marketplace）❌**：若模型需要透過 **Google Cloud Marketplace** 訂閱外部軟體廠商授權或第三方 SaaS 合約，該筆屬於第三方費用，無法以促銷抵用額折抵。
-   - **安全與花費封頂保護建議**：
-     - `deploy.sh` 開箱即套用多層防護：**預設開啟 `STRICT_MODELS=true` 白名單**、**自訂最小權限 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、預設鎖定 `--max-instances=1` 與 `--concurrency=20`、擋掉 `n > 1` 倍數放大請求（`MAX_COMPLETION_N=1`）、關閉公開 `/docs` 與 `/openapi.json`、單次請求 body 上限 8 MiB、鎖定 base image digest 與無已知 CVE 的套件 SHA-256 hash，並以 `.gcloudignore` 嚴格限定只上傳 3 個建置檔案。*（若從舊版升級，請執行一次完整 `./deploy.sh --strict-models` 以遷移最小權限角色並開啟白名單。）*
-     - 強烈建議**手動到 GCP Billing 建立兩組預算告警**（`deploy.sh` 刻意不越權修改你的帳單帳戶，請自行設定並確認收件信箱）：
-       - **額度追蹤（不計入抵用金／原價）**：設 **$10**（50% / 80% / 100% 通知），掌握本月免費額度已用比例。
-       - **信用卡防漏財（計入抵用金／扣除後實付）**：設 **$1**（50% / 100% 通知），正常折抵時實付 `$0` 不會吵你，但只要超額或某模型突然不能折抵開始真的刷卡立刻警報！
-     - **硬性封頂與公開網址取捨**：預算告警僅寄信通知、不會自動斷電；若想硬性封頂，可到 **IAM & Admin → Quotas** 調降 Vertex AI 每分鐘請求／Token 配額上限。另因 Cloud Run 公開端點即使回 `401` 仍計入每月 200 萬次免費請求（架 Cloud Armor 月費 $18+ 美金不划算），請勿公開散播你的隨機 `*.run.app` 網址；若追求零對外暴露，可關閉公開存取並改在本機使用 `gcloud run services proxy` 轉發。
+### Model Garden 抵用金判斷標準（隨收隨付 MaaS ✅ vs. Marketplace ❌）
+
+Google Developer Program 每月 $10 抵用金適用於 `CLOUD` 與 `GEO` 第一方 Google Cloud 平台服務（包含 Vertex AI）：
+
+- **符合折抵資格（第一方 MaaS 或自行代管）✅**：凡依 Token 計費的**隨收隨付（Pay-as-you-go）MaaS** 模型（例如透過 Vertex AI API 呼叫的 **DeepSeek**、Llama、Claude 與 Google 自家 Gemini 系列），用量直接計為 Google Cloud 基礎架構用量，**適用 $10 促銷抵用額**。*（第三方 MaaS 模型首次使用前，記得先到 Model Garden 按一次 **Enable**。）*
+- **不符合資格（第三方 Marketplace）❌**：若模型需透過 **Google Cloud Marketplace** 訂閱外部廠商授權或第三方 SaaS 合約，屬第三方費用，無法以促銷抵用額折抵。
+
+### 建議手動設定的兩道止損防線
+
+`deploy.sh` 刻意不越權修改你的帳單帳戶與配額，建議部署完成後手動到 GCP Console 設定：
+
+1. **雙軌預算告警（Billing → 預算與快訊 Budgets & alerts）**：
+   - **額度追蹤（不計入抵用金／原價）**：設 **$10**（50% / 80% / 100% 通知），掌握本月免費額度已用比例。
+   - **信用卡防漏財（計入抵用金／扣除後實付）**：設 **$1**（50% / 100% 通知）——正常折抵時實付 `$0` 不會吵你，只要超額或某模型突然不能折抵開始真的刷卡立刻警報。
+2. **硬性花費封頂（IAM & Admin → Quotas）**：
+   - 預算告警只會寄信、**不會自動斷電**；如需真正的硬上限，請到 **IAM & Admin → Quotas** 調降 Vertex AI 的每分鐘請求／Token 配額上限。
 
 > [!WARNING]
-> **帳單與抵用規則免責提醒（請自行承擔風險）**：Google 隨時可能無預警修改促銷抵用金條款、Free Tier 免費額度或調整某個 MaaS 模型的帳單 SKU 分類——**哪天某個模型突然改成不支援折抵，超出的費用就得自己看著辦（會直接刷你綁定的信用卡）！** 強烈建議部署後先跑一筆極小額測試、隔天進 **GCP Console → Billing → Reports** 確認有成功扣抵 Credits，並**務必手動完成上述「帳單（Billing）→ 預算與快訊（Budgets & alerts）」雙軌告警設定**，第一時間掌握扣款異常！
+> **帳單與抵用規則免責提醒（請自行承擔風險）**：Google 隨時可能無預警修改促銷抵用金條款、Free Tier 免費額度或調整某個 MaaS 模型的帳單 SKU 分類——**若某模型停止適用折抵，超出費用將直接刷你綁定的信用卡**。建議部署後先跑一筆極小額測試，隔天到 **GCP Console → Billing → Reports** 確認 Credits 有正常扣抵，並務必完成上述雙軌預算告警。
+
+---
+
+## 安全設計與維運提醒
+
+- **開箱即用的多層防護**：`deploy.sh` 自動建立**最小權限自訂 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、預設開啟 **`STRICT_MODELS=true`** 模型白名單、鎖定 `--max-instances=1` / `--concurrency=20`、攔截 `n > 1` 倍數請求（`MAX_COMPLETION_N=1`）、單次 body 上限 `8 MiB`、關閉公開 `/docs` 與 `/openapi.json`、釘死基底映像 Digest 與 0-CVE 套件 SHA-256 雜湊，並以 `.gcloudignore` 限定只上傳 3 個建置檔案。*（若從舊版升級，請跑一次完整 `./deploy.sh --strict-models` 以遷移角色並啟用白名單。）*
+- **公開網址的取捨**：Cloud Run 公開端點即使回 `401` 仍計入每月 200 萬次免費請求（加裝 Cloud Armor 月費 $18+ 美金不划算）。請勿公開散播你的隨機 `*.run.app` 網址；若追求零對外暴露，可關閉公開存取並改在本機用 `gcloud run services proxy` 轉發。
+- **避免在 GCP Console 手動改壞免費額度**：日後若到網頁 Console 檢視設定，切勿把 `min-instances` 調成 `1`、切勿改成 Instance-based billing（拿掉 `--cpu-throttling`）、也切勿開啟付費的 Artifact Registry Container Scanning。
+- **長推理串流與錯誤透傳**：預設 `UPSTREAM_READ_TIMEOUT=600s`（單段思考等待）搭配 Cloud Run `--timeout=1800s`（請求總時長），且在開啟 SSE 串流前先檢查上游狀態碼（`429`/`400` 原樣回傳），避免長串流中斷或假死觸發 Agent 重試而重複扣款。
 
 ---
 
