@@ -16,24 +16,14 @@ Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoin
 1. It demands short-lived **GCP IAM OAuth 2.0 tokens** that expire every hour (no static `sk-...` API key).
 2. Downloading a Service Account JSON key to your laptop is a security nightmare.
 3. Its native OpenAI endpoint returns `404` on `GET /v1/models` (breaking Coding Agent connection checks) and throws `400 Malformed publisher model` if you forget the `publisher/` prefix.
-4. Deploying **LiteLLM Proxy** produces a >1 GB Docker image that immediately blows past GCP Artifact Registry's **0.5 GB Free Tier**, eats 1–2 GiB RAM, and takes 5–10s on cold starts.
 
-**`milk-that-vertex-10`** puts an ultra-thin (~130 lines) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier**:
+**`milk-that-vertex-10`** puts a single-file (~150 MB image, 256 MiB RAM, <1s cold start) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier** — preserving 100% of native payload fields (`reasoning_content`, etc.) with zero database dependencies:
 
 ```text
 [Any Coding Agent]                 [Cloud Run (Always Free)]              [Vertex AI Global]
 Cline / Roo / Aider  ──(Static Key)──> FastAPI Micro-Proxy ──(IAM Metadata)──> DeepSeek V4.1 Flash
 Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 3.8 / 2.5 / 3.1
 ```
-
-### Why ~130 Lines of FastAPI Instead of LiteLLM?
-
-| Metric | `milk-that-vertex-10` (FastAPI + `httpx`) | LiteLLM Proxy |
-| :--- | :--- | :--- |
-| **Docker Image Size** | **~150 MB** (safely inside Artifact Registry's 0.5 GB Free Tier) | > 1 GB (exceeds Free Tier on your very first deploy) |
-| **RAM & Cold Start** | **256 MiB RAM**, cold start **< 1 second** | 1–2 GiB RAM, cold start 5–10 seconds |
-| **Model Compatibility** | **100% transparent pass-through** (preserves `reasoning_content` & new Vertex fields) | Frequently strips unknown fields until upstream updates |
-| **Maintenance** | Single Python file, zero database dependencies | Complex YAML config; advanced features require Postgres |
 
 ---
 

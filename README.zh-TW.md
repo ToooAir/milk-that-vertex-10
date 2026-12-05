@@ -20,16 +20,10 @@ Cline / Roo / Aider  ──(固定 API Key)──>  FastAPI 輕量代理  ──
 Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)   <────────(OpenAI 相容回應)───────  Gemini 3.8 / 2.5 / 3.1
 ```
 
-### 為什麼自寫 130 行 FastAPI，而不是直接上 LiteLLM？
-
-如果只是為了把 GCP IAM 轉成固定 API Key，**超薄的 FastAPI + `httpx` 透明代理**在 Free Tier 下比 LiteLLM 舒服太多：
-
-| 比較項目 | `milk-that-vertex-10`（FastAPI + `httpx`） | LiteLLM Proxy |
-| :--- | :--- | :--- |
-| **Docker 映像檔大小** | **約 150 MB**（穩壓在 Artifact Registry 0.5 GB 免費額度內） | 超過 1 GB（部署第一次就破免費儲存上限） |
-| **記憶體與冷啟動** | **256 MiB RAM**、冷啟動 **< 1 秒** | 建議 1～2 GiB RAM、冷啟動 5～10 秒 |
-| **新模型相容性** | **100% 透明轉發**，完整保留 `reasoning_content` 與 Vertex 原生欄位 | 新模型常需等套件更新，偶爾會過濾未知欄位 |
-| **端點痛點修補** | 補齊 `GET /v1/models`（防 404）＋短別名映射（防漏 `publisher/` 噴 400） | 設定檔複雜，進階功能常需外掛 PostgreSQL |
+**核心特色**：
+- **極致輕量零負擔**：單檔 FastAPI + `httpx`（Docker 映像檔約 150 MB、256 MiB RAM、冷啟動 < 1 秒、無資料庫依賴）。
+- **100% 透明轉發**：不攔截或過濾未知欄位，完整保留推理模型的 `reasoning_content` 與 Vertex 原生參數。
+- **補齊原生端點痛點**：自動補上 Coding Agent 連線檢查必備的 `GET /v1/models`（防 404），並內建短別名自動展開 `publisher/` 前綴（防 400）。
 
 ---
 
@@ -55,7 +49,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 `deploy.sh` 已針對各種 `gcloud` 環境設計防呆與冪等性（可重複執行不報錯）：
 - 自動偵測 **Google Cloud Shell** 或本機終端機環境、檢查 `gcloud` 登入狀態與專案是否已綁定帳單（Billing）。
 - 若重複部署，自動沿用既有 Service Account 與 Secret Manager 金鑰（**不會每次重跑都多塞一個 Secret 版本吃掉 6 版免費上限**）。
-- 針對環境變數使用 `gcloud` 自訂分隔符語法，自訂別名就算包含逗號、分號或 JSON 也不會炸指令。
+- 自動產生暫存 YAML 環境變數檔（`--env-vars-file`），自訂別名就算包含逗號、分號、`@區域` 或 JSON 也不會炸指令。
 
 ### 方式 A：免裝任何工具，直接用 GCP Cloud Shell（最推薦）
 
