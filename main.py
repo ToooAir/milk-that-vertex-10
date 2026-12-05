@@ -38,7 +38,8 @@ PROJECT_ID = os.environ["GCP_PROJECT_ID"].strip()
 LOCATION = validate_location(os.environ.get("GCP_LOCATION", "global") or "global")
 PROXY_API_KEY_BYTES = os.environ["PROXY_API_KEY"].encode("utf-8")
 READ_TIMEOUT = float(os.environ.get("UPSTREAM_READ_TIMEOUT", "600"))
-STRICT_MODELS = _is_truthy(os.environ.get("STRICT_MODELS", "false"))
+STRICT_MODELS = _is_truthy(os.environ.get("STRICT_MODELS", "true"))
+MAX_REQUEST_BYTES = int(os.environ.get("MAX_REQUEST_BYTES", str(16 * 1024 * 1024)))
 TOKEN_REFRESH_BUFFER = datetime.timedelta(minutes=5)
 
 if LOCATION == "global":
@@ -148,12 +149,13 @@ async def get_access_token(app: FastAPI, force_refresh: bool = False) -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(
-        "Starting proxy project=%s location=%s aliases=%d strict_models=%s read_timeout=%ss",
+        "Starting proxy project=%s location=%s aliases=%d strict_models=%s read_timeout=%ss max_request_bytes=%d",
         PROJECT_ID,
         LOCATION,
         len(MODEL_ALIASES),
         STRICT_MODELS,
         READ_TIMEOUT,
+        MAX_REQUEST_BYTES,
     )
     app.state.credentials = None
     app.state.client = httpx.AsyncClient(
@@ -164,7 +166,13 @@ async def lifespan(app: FastAPI):
     await app.state.client.aclose()
 
 
-app = FastAPI(title="Milk That Vertex $10 Proxy", lifespan=lifespan)
+app = FastAPI(
+    title="Vertex OpenAI Proxy",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
 
 
 def openai_error_response(
@@ -194,6 +202,10 @@ async def http_exception_handler(
     if exc.status_code == 404:
         return openai_error_response(
             404, str(exc.detail), "invalid_request_error", "not_found"
+        )
+    if exc.status_code == 413:
+        return openai_error_response(
+            413, str(exc.detail), "invalid_request_error", "request_too_large"
         )
     return openai_error_response(
         exc.status_code, str(exc.detail), "invalid_request_error", exc.status_code
@@ -248,18 +260,43 @@ async def retrieve_model(model_id: str, request: Request):
     }
 
 
-@app.post("/v1/chat/completions")
-@app.post("/chat/completions")
-@app.post("/v1/v1/chat/completions")
-async def chat_completions(request: Request):
-    verify_api_key(request)
+async def read_json_body(request: Request) -> dict:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > MAX_REQUEST_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Request body exceeds maximum allowed size ({MAX_REQUEST_BYTES} bytes)",
+                )
+        except ValueError:
+            pass
+
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks.extend(chunk)
+        if len(chunks) > MAX_REQUEST_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Request body exceeds maximum allowed size ({MAX_REQUEST_BYTES} bytes)",
+            )
+
     try:
-        payload = await request.json()
+        payload = json.loads(bytes(chunks))
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
 
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="JSON payload must be an object")
+    return payload
+
+
+@app.post("/v1/chat/completions")
+@app.post("/chat/completions")
+@app.post("/v1/v1/chat/completions")
+async def chat_completions(request: Request):
+    verify_api_key(request)
+    payload = await read_json_body(request)
 
     raw_model = str(payload.get("model", "")).strip()
     if not raw_model:
@@ -275,9 +312,11 @@ async def chat_completions(request: Request):
 
     try:
         access_token = await get_access_token(request.app)
-    except IAMAuthError as exc:
+    except IAMAuthError:
         return openai_error_response(
-            502, f"GCP IAM token refresh failed: {exc}", "iam_auth_error"
+            502,
+            "GCP IAM token refresh failed; check Cloud Run logs for details",
+            "iam_auth_error",
         )
 
     headers = {
@@ -310,11 +349,13 @@ async def chat_completions(request: Request):
                     status_code=status_code,
                     media_type=media_type,
                 )
-        except IAMAuthError as exc:
+        except IAMAuthError:
             if upstream is not None:
                 await upstream.aclose()
             return openai_error_response(
-                502, f"GCP IAM token refresh failed: {exc}", "iam_auth_error"
+                502,
+                "GCP IAM token refresh failed; check Cloud Run logs for details",
+                "iam_auth_error",
             )
         except httpx.TimeoutException as exc:
             if upstream is not None:
@@ -352,9 +393,11 @@ async def chat_completions(request: Request):
             access_token = await get_access_token(request.app, force_refresh=True)
             headers["Authorization"] = f"Bearer {access_token}"
             upstream = await client.post(UPSTREAM_URL, json=payload, headers=headers)
-    except IAMAuthError as exc:
+    except IAMAuthError:
         return openai_error_response(
-            502, f"GCP IAM token refresh failed: {exc}", "iam_auth_error"
+            502,
+            "GCP IAM token refresh failed; check Cloud Run logs for details",
+            "iam_auth_error",
         )
     except httpx.TimeoutException as exc:
         return openai_error_response(

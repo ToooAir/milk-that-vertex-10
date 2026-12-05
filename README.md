@@ -46,7 +46,7 @@ Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenA
 
 ## Quick Start: One-Click Deployment (`deploy.sh`)
 
-`deploy.sh` automatically checks your `gcloud` environment (Cloud Shell vs. local terminal), verifies authentication & billing status, creates dedicated Service Accounts isolated from the default Compute Engine Editor SA, manages Secret Manager keys idempotently, deploys Cloud Run with strict Free Tier flags, and merges package-scoped Artifact Registry cleanup rules.
+`deploy.sh` automatically checks your `gcloud` environment (Cloud Shell vs. local terminal), verifies authentication & billing status, creates a **least-privilege Custom IAM Role (`aiplatform.endpoints.predict` only)** and dedicated Service Accounts isolated from the default Compute Engine Editor SA, manages Secret Manager keys idempotently (auto-hiding plaintext keys in non-interactive/CI runs), uploads only the 3 container build files via `.gcloudignore`, deploys Cloud Run with strict Free Tier & security defaults (`STRICT_MODELS=true`, `max-instances=1`, `concurrency=20`, public Swagger disabled, `--require-hashes` dependencies), and merges package-scoped Artifact Registry cleanup rules.
 
 ### Option A: Zero-Install via Google Cloud Shell (Recommended)
 
@@ -74,8 +74,8 @@ Common day-2 operations:
 ./deploy.sh --set-model r1=deepseek-ai/deepseek-r1-0528-maas       # Add/update one model alias in 3s (zero rebuild)
 ./deploy.sh --remove-model r1                                      # Remove a custom model alias in 3s
 ./deploy.sh --rotate-key                                           # Fast 3s key rotation (auto-destroys old versions)
-./deploy.sh --strict-models --update-env-only                      # Allow ONLY models in MODEL_ALIASES
-./deploy.sh --teardown                                             # Cleanly delete Cloud Run, Secret, Image, SAs & AR rules
+./deploy.sh --no-strict-models --update-env-only                   # Allow arbitrary Vertex publisher/model IDs (opt-out of allowlist)
+./deploy.sh --teardown                                             # Cleanly delete Cloud Run, Secret, Image, SAs, Custom Role & AR rules
 ```
 
 ---
@@ -91,11 +91,8 @@ When Google or partner publishers release new models (or retire old snapshots), 
 
 ### Step 2: Use It Immediately (2 Ways)
 
-- **Method A — Zero Config (Paste Direct ID in Your Agent)**:
-  By default (`STRICT_MODELS=false`), the proxy forwards any model string transparently. Just paste the full `publisher/model-id` (e.g., `qwen/qwen3-coder-480b-a35b-instruct-maas`) straight into your Coding Agent's **Model ID** field and start coding immediately!
-
-- **Method B — Register or Update a Short Alias in 3 Seconds (`--set-model`)**:
-  Want a short name (or want the model to appear in GUI dropdowns via `GET /v1/models`)? Run:
+- **Method A — Register or Update a Short Alias in 3 Seconds (`--set-model`, Recommended)**:
+  By default (`STRICT_MODELS=true`), only allowlisted models (the 4 built-in defaults + your custom aliases) are permitted — preventing accidental calls to expensive or non-credit-eligible models. Adding a new model takes 3 seconds with zero Docker rebuild and makes it appear in GUI dropdowns via `GET /v1/models`:
   ```bash
   # Add a new short alias (or override a built-in default when a newer version ships!)
   ./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model coder=qwen/qwen3-coder-480b-a35b-instruct-maas
@@ -105,6 +102,12 @@ When Google or partner publishers release new models (or retire old snapshots), 
 
   # Remove a custom alias anytime
   ./deploy.sh --project YOUR_GCP_PROJECT_ID --remove-model coder
+  ```
+
+- **Method B — Open Passthrough Mode (`--no-strict-models`)**:
+  If you prefer pasting any arbitrary `publisher/model-id` straight into your Coding Agent without registering aliases first, opt out of the allowlist once:
+  ```bash
+  ./deploy.sh --project YOUR_GCP_PROJECT_ID --no-strict-models --update-env-only
   ```
 
 ### Built-in Default Aliases & $10 Monthly Credit Purchasing Power
@@ -177,10 +180,12 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    - **How Google Developer Program $10 Credits Apply**: Credits cover `CLOUD` and `GEO` first-party Google Cloud services (including Vertex AI):
      - **Covered (1P MaaS & Self-Hosted) ✅**: Token-billed **Pay-as-you-go MaaS** models invoked via Vertex AI API (including **DeepSeek**, Llama, Claude, and Google's own Gemini models) are billed directly as Google Cloud infrastructure usage and **ARE covered by your $10 credit**!
      - **Excluded (3P Cloud Marketplace) ❌**: Models or SaaS offerings that require subscribing to an external vendor license/contract through **Google Cloud Marketplace** are billed as third-party charges and cannot use promotional credits.
-   - **Spend Protection**: Because Cloud Run is internet-reachable (`--max-instances=3`), enable `--strict-models` if storing your API key in cloud-synced editors like Cursor, and **manually create two GCP Billing Budgets** (`deploy.sh` intentionally never mutates your Billing Account so you stay in full control of recipients and scope):
-     - **Credit Tracker (gross spend / exclude credits)**: set to **$10** (50% / 80% / 100% alerts) to track how much of your monthly $10 credit remains.
-     - **Credit-Card Tripwire (net spend / include credits)**: set to **$1** (50% / 100% alerts) — stays silent at `$0` net while credits cover usage, and alerts immediately if you exceed $10 or a model stops qualifying for credits!
-     - *(Note: Budgets send email alerts only and do not hard-cap spend; for hard caps, lower per-minute Vertex AI token quotas under **IAM & Admin -> Quotas**.)*
+   - **Spend & Security Guardrails**:
+     - `deploy.sh` hardens the service out of the box: **strict model allowlist enabled (`STRICT_MODELS=true`)**, **custom prediction-only IAM role (`aiplatform.endpoints.predict` only — cannot launch GPU training jobs or deploy endpoints)**, `--max-instances=1` / `--concurrency=20`, disabled `/docs` & `/openapi.json`, 16 MiB request body cap, pinned image digest & SHA-256 hashed dependencies, and a 3-file allowlist `.gcloudignore`.
+     - **Manually create two GCP Billing Budgets** (`deploy.sh` intentionally never mutates your Billing Account so you stay in full control of recipients and scope):
+       - **Credit Tracker (gross spend / exclude credits)**: set to **$10** (50% / 80% / 100% alerts) to track how much of your monthly $10 credit remains.
+       - **Credit-Card Tripwire (net spend / include credits)**: set to **$1** (50% / 100% alerts) — stays silent at `$0` net while credits cover usage, and alerts immediately if you exceed $10 or a model stops qualifying for credits!
+     - **Hard Cap & Public URL Trade-off**: Budgets send email alerts only and do not hard-stop billing; for a true hard cap, lower per-minute Vertex AI quotas under **IAM & Admin -> Quotas**. Also note that any public Cloud Run URL still counts unauthenticated `401` requests toward the 2M/month Free Tier (adding Cloud Armor costs $18+/mo) — keep your random `*.run.app` URL private, or disable public access and tunnel locally with `gcloud run services proxy` if you want zero public exposure.
 
 > [!WARNING]
 > **Billing Policy Disclaimer (Use at Your Own Risk)**: Google Cloud may modify promotional credit terms, Free Tier limits, or Model Garden MaaS SKU classifications at any time without prior notice. If a model stops qualifying for credit coverage one day, **your linked payment method will be charged directly**. Always run a tiny test first, check **GCP Console -> Billing -> Reports** (confirm the *Credits* deduction column applies), and **manually configure the dual Budgets & Alerts above in GCP Billing** so you are notified immediately of unexpected spend!

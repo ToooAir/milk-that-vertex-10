@@ -48,6 +48,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 
 `deploy.sh` 已針對各種 `gcloud` 環境設計防呆與冪等性（可重複執行不報錯）：
 - 自動偵測 **Google Cloud Shell** 或本機終端機環境、檢查 `gcloud` 登入狀態與專案是否已綁定帳單（Billing）。
+- 自動建立**最小權限自訂 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、隔離的專屬 Service Account、3 檔白名單 `.gcloudignore`、鎖定雜湊的依賴與映像檔 Digest，並預設開啟 `STRICT_MODELS=true`、關閉公開 `/docs` 與限制 `max-instances=1` / `concurrency=20`（非互動／CI 執行時自動隱藏明文 Key）。
 - 若重複部署，自動保留雲端既有的 `MODEL_ALIASES`，並沿用既有 Service Account 與 Secret 金鑰（**不會每次重跑都多塞一個 Secret 版本吃掉 6 版免費上限**）。
 - 只對當前腳本執行環境指定專案（不汙染本機全域 `gcloud config`），並自動產生暫存 YAML 環境變數檔（`--env-vars-file`），自訂別名就算包含逗號、分號或 JSON 也不會炸指令。
 
@@ -79,10 +80,12 @@ gcloud auth login
 #     --list-models       列出目前雲端正在生效的所有模型別名對應表
 # -a, --aliases STR       一次設定整組自訂別名字串
 #     --clear-aliases     清空所有自訂別名，恢復為內建預設清單
-#     --strict-models     開啟模型白名單模式（僅放行別名表內的模型，防盜刷高價模型）
+#     --strict-models     開啟模型白名單模式（預設開啟，僅放行別名表內模型，防盜刷高價模型）
+#     --no-strict-models  關閉白名單，允許透傳任意 Vertex publisher/model ID
 #     --rotate-key        3 秒換發新 API Key 並自動銷毀舊版本（保護 6 版免費上限）
 #     --show-key          從 Secret Manager 讀取並印出目前的固定 API Key
-#     --teardown          一鍵完整退場（清除 Cloud Run、Secret、映像檔、SA 與專屬清理規則）
+#     --no-print-key      不在 stdout 印出明文 Key（--yes 或非互動終端自動啟用）
+#     --teardown          一鍵完整退場（清除 Cloud Run、Secret、映像檔、SA、自訂角色與清理規則）
 ```
 
 ---
@@ -98,11 +101,8 @@ gcloud auth login
 
 ### 第二步：任選以下兩種方式切換（立即生效）
 
-- **方法一：零指令直填（最懶人）**
-  在預設模式（未開 `--strict-models`）下，代理會 100% 透明轉發模型名稱——你只要**直接在 Coding Agent 的 Model ID 欄位貼上完整的 `publisher/model-id`**（例如直接填 `qwen/qwen3-coder-480b-a35b-instruct-maas`），不用跑任何腳本就能馬上開聊！
-
-- **方法二：一行指令設定好記短別名（3 秒熱更新、支援 Agent 下拉選單）**
-  如果想取個好記的短名稱（或當原廠推出新版號時，想直接把舊別名指向新版號），一行指令 3 秒搞定，完全不消耗 Cloud Build 時間：
+- **方法一：一行指令掛載好記短別名（3 秒熱更新、保留白名單防護，最推薦）**
+  預設已開啟模型白名單（`STRICT_MODELS=true`），只放行內建 4 款預設模型與你手動加入的自訂別名，避免誤刷高價或不可折抵模型。新增模型只要 3 秒鐘、完全不跑 Cloud Build，還會自動出現在 Agent 的下拉選單裡：
   ```bash
   # 新增單一別名（或直接覆寫內建別名指向未來新版號！）
   ./deploy.sh --project 你的_GCP_PROJECT_ID --set-model coder=qwen/qwen3-coder-480b-a35b-instruct-maas
@@ -112,6 +112,12 @@ gcloud auth login
 
   # 日後不想用了，隨時移除單一自訂別名
   ./deploy.sh --project 你的_GCP_PROJECT_ID --remove-model coder
+  ```
+
+- **方法二：改為完全透傳模式（`--no-strict-models`）**
+  如果你想直接在 Coding Agent 欄位隨意貼上任何 `publisher/model-id` 而不想先跑 `--set-model`，執行一次解除白名單即可：
+  ```bash
+  ./deploy.sh --project 你的_GCP_PROJECT_ID --no-strict-models --update-env-only
   ```
 
 ### 內建 4 款預設模型與「$10 美金購買力」參考表
@@ -185,10 +191,12 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
    Google Developer Program 進階權益抵用金廣泛適用於 `CLOUD` 與 `GEO` 第一方 Google Cloud 平台服務（包含 Vertex AI），判斷模型能否折抵的方式如下：
    - **符合折抵資格（第一方 MaaS 或自行代管）✅**：凡提供依 Token 計費的**隨收隨付（Pay-as-you-go）MaaS 定價**（例如透過 Vertex AI API 直接呼叫的 **DeepSeek**、Llama、Claude 以及 Google 自家 Gemini 系列），用量皆直接計為 Google Cloud 基礎架構用量，**完全適用 $10 促銷抵用額**！
    - **不符合資格（第三方 Marketplace）❌**：若模型需要透過 **Google Cloud Marketplace** 訂閱外部軟體廠商授權或第三方 SaaS 合約，該筆屬於第三方費用，無法以促銷抵用額折抵。
-   - **花費封頂保護建議**：由於端點對外公開，除了預設鎖定 `--max-instances=3` 與可開啟 `--strict-models` 模型白名單外，強烈建議**手動到 GCP Billing 建立兩組預算告警**（`deploy.sh` 刻意不越權修改你的帳單帳戶，請自行設定並確認收件信箱）：
-     - **額度追蹤（不計入抵用金／原價）**：設 **$10**（50% / 80% / 100% 通知），掌握本月免費額度已用比例。
-     - **信用卡防漏財（計入抵用金／扣除後實付）**：設 **$1**（50% / 100% 通知），正常折抵時實付 `$0` 不會吵你，但只要超額或某模型突然不能折抵開始真的刷卡立刻警報！
-     - *(註：預算告警僅寄信通知、不會自動斷電；若想硬性封頂，可同步到 **IAM & Admin → Quotas** 調降 Vertex AI 每分鐘請求／Token 配額上限。)*
+   - **安全與花費封頂保護建議**：
+     - `deploy.sh` 開箱即套用多層防護：**預設開啟 `STRICT_MODELS=true` 白名單**、**自訂最小權限 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、預設鎖定 `--max-instances=1` 與 `--concurrency=20`、關閉公開 `/docs` 與 `/openapi.json`、單次請求 body 上限 16 MiB、鎖定 base image digest 與套件 SHA-256 hash，並以 `.gcloudignore` 嚴格限定只上傳 3 個建置檔案。
+     - 強烈建議**手動到 GCP Billing 建立兩組預算告警**（`deploy.sh` 刻意不越權修改你的帳單帳戶，請自行設定並確認收件信箱）：
+       - **額度追蹤（不計入抵用金／原價）**：設 **$10**（50% / 80% / 100% 通知），掌握本月免費額度已用比例。
+       - **信用卡防漏財（計入抵用金／扣除後實付）**：設 **$1**（50% / 100% 通知），正常折抵時實付 `$0` 不會吵你，但只要超額或某模型突然不能折抵開始真的刷卡立刻警報！
+     - **硬性封頂與公開網址取捨**：預算告警僅寄信通知、不會自動斷電；若想硬性封頂，可到 **IAM & Admin → Quotas** 調降 Vertex AI 每分鐘請求／Token 配額上限。另因 Cloud Run 公開端點即使回 `401` 仍計入每月 200 萬次免費請求（架 Cloud Armor 月費 $18+ 美金不划算），請勿公開散播你的隨機 `*.run.app` 網址；若追求零對外暴露，可關閉公開存取並改在本機使用 `gcloud run services proxy` 轉發。
 
 > [!WARNING]
 > **帳單與抵用規則免責提醒（請自行承擔風險）**：Google 隨時可能無預警修改促銷抵用金條款、Free Tier 免費額度或調整某個 MaaS 模型的帳單 SKU 分類——**哪天某個模型突然改成不支援折抵，超出的費用就得自己看著辦（會直接刷你綁定的信用卡）！** 強烈建議部署後先跑一筆極小額測試、隔天進 **GCP Console → Billing → Reports** 確認有成功扣抵 Credits，並**務必手動完成上述「帳單（Billing）→ 預算與快訊（Budgets & alerts）」雙軌告警設定**，第一時間掌握扣款異常！

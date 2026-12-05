@@ -6,10 +6,16 @@ venv/
 
 # Secrets & local configs (NEVER commit keys!)
 .env
-.env.local
+.env.*
+!.env.example
+.envrc
 *.key
 *.pem
+*.p12
+*.pfx
 *service-account*.json
+*credentials*.json
+*key*.json
 .proxy-api-key*
 
 # OS

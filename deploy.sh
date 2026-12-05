@@ -38,6 +38,7 @@ READ_TIMEOUT_EXPLICIT=false
 CLOUD_RUN_TIMEOUT_EXPLICIT=false
 DISABLE_DEFAULTS_EXPLICIT=false
 STRICT_MODELS_EXPLICIT=false
+MAX_REQUEST_BYTES_EXPLICIT=false
 
 [[ -n "${GCP_LOCATION+x}" ]]            && LOCATION_EXPLICIT=true
 [[ -n "${MODEL_ALIASES+x}" ]]           && ALIASES_EXPLICIT=true
@@ -45,6 +46,7 @@ STRICT_MODELS_EXPLICIT=false
 [[ -n "${CLOUD_RUN_TIMEOUT+x}" ]]       && CLOUD_RUN_TIMEOUT_EXPLICIT=true
 [[ -n "${DISABLE_DEFAULT_ALIASES+x}" ]] && DISABLE_DEFAULTS_EXPLICIT=true
 [[ -n "${STRICT_MODELS+x}" ]]           && STRICT_MODELS_EXPLICIT=true
+[[ -n "${MAX_REQUEST_BYTES+x}" ]]       && MAX_REQUEST_BYTES_EXPLICIT=true
 
 # Crash-proof .env loader (handles missing EOF newline, CRLF, 'export ', quotes, inline comments)
 trim_ws() {
@@ -67,6 +69,14 @@ if [[ -f ".env" ]]; then
     k="$(trim_ws "${trimmed%%=*}")"
     v="$(trim_ws "${trimmed#*=}")"
     [[ "${k}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    case "${k}" in
+      PROJECT_ID|GCP_PROJECT_ID|REGION|GCP_LOCATION|SERVICE_NAME|SA_NAME|BUILD_SA_NAME|RUNTIME_ROLE_ID|SECRET_NAME|MAX_INSTANCES|CONCURRENCY|UPSTREAM_READ_TIMEOUT|CLOUD_RUN_TIMEOUT|MODEL_ALIASES|EXTRA_MODEL_ALIASES|DISABLE_DEFAULT_ALIASES|STRICT_MODELS|MAX_REQUEST_BYTES|PROXY_API_KEY)
+        ;;
+      *)
+        warn "Ignoring unsupported .env variable: ${k}"
+        continue
+        ;;
+    esac
     if [[ -z "${!k+x}" ]]; then
       if [[ "${v}" =~ ^\"(.*)\"$ ]]; then
         v="${BASH_REMATCH[1]}"
@@ -83,6 +93,7 @@ if [[ -f ".env" ]]; then
         CLOUD_RUN_TIMEOUT)       CLOUD_RUN_TIMEOUT_EXPLICIT=true ;;
         DISABLE_DEFAULT_ALIASES) DISABLE_DEFAULTS_EXPLICIT=true ;;
         STRICT_MODELS)           STRICT_MODELS_EXPLICIT=true ;;
+        MAX_REQUEST_BYTES)       MAX_REQUEST_BYTES_EXPLICIT=true ;;
       esac
     fi
   done < ".env"
@@ -95,13 +106,16 @@ GCP_LOCATION="${GCP_LOCATION:-global}"
 SERVICE_NAME="${SERVICE_NAME:-vertex-openai-proxy}"
 SA_NAME="${SA_NAME:-vertex-proxy-sa}"
 BUILD_SA_NAME="${BUILD_SA_NAME:-vertex-proxy-build-sa}"
+RUNTIME_ROLE_ID="${RUNTIME_ROLE_ID:-vertexOpenAIProxyPredictor}"
 SECRET_NAME="${SECRET_NAME:-vertex-proxy-key}"
-MAX_INSTANCES="${MAX_INSTANCES:-3}"
+MAX_INSTANCES="${MAX_INSTANCES:-1}"
+CONCURRENCY="${CONCURRENCY:-20}"
 UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT:-600}"
 CLOUD_RUN_TIMEOUT="${CLOUD_RUN_TIMEOUT:-1800}"
 MODEL_ALIASES="${MODEL_ALIASES:-}"
 DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES:-false}"
-STRICT_MODELS="${STRICT_MODELS:-false}"
+STRICT_MODELS="${STRICT_MODELS:-true}"
+MAX_REQUEST_BYTES="${MAX_REQUEST_BYTES:-16777216}"
 
 ROTATE_KEY=false
 FORCE_REBUILD=false
@@ -114,6 +128,7 @@ ALLOW_ORG_BYPASS=false
 TEARDOWN=false
 AUTO_YES=false
 SHOW_EXISTING_KEY=false
+NO_PRINT_KEY=false
 
 usage() {
   cat <<EOF
@@ -129,8 +144,10 @@ Options:
       --list-models         List all currently active model aliases on Cloud Run
   -a, --aliases STR         Replace full custom alias string, e.g. "ds=deepseek-ai/...;fast=google/..."
       --clear-aliases       Clear all custom aliases and revert to built-in defaults
-      --strict-models       Allow ONLY models listed in aliases (blocks arbitrary models)
-      --no-strict-models    Allow any valid Vertex publisher/model ID (default)
+      --strict-models       Allow ONLY models listed in aliases (default — blocks arbitrary models)
+      --no-strict-models    Allow any valid Vertex publisher/model ID (disables allowlist)
+      --max-instances N     Max Cloud Run instances (default: 1)
+      --concurrency N       Max concurrent requests per instance (default: 20)
       --read-timeout SEC    Max idle seconds between upstream chunks / thinking TTFB (default: 600)
       --timeout SEC         Cloud Run max total request wall-clock seconds, up to 3600 (default: 1800)
       --update-env-only     Fast-update specified env vars without rebuilding image (preserves others)
@@ -138,7 +155,8 @@ Options:
       --rebuild             Force full Docker rebuild when combined with --set-model / --rotate-key
       --allow-org-bypass    Permit '--no-invoker-iam-check' if Org Policy blocks 'allUsers'
       --show-key            Read and print existing API key from Secret Manager
-      --teardown            Delete all proxy resources (Cloud Run, Secret, Image, SAs, AR rules)
+      --no-print-key        Never print plaintext API key to stdout (auto-enabled with --yes / non-TTY)
+      --teardown            Delete all proxy resources (Cloud Run, Secret, Image, SAs, Custom Role, AR rules)
   -y, --yes                 Non-interactive mode (skip confirmation prompts)
   -h, --help                Show this help message
 EOF
@@ -178,6 +196,8 @@ while [[ $# -gt 0 ]]; do
     --clear-aliases)      MODEL_ALIASES=""; ALIASES_EXPLICIT=true; CLEAR_ALIASES=true; shift ;;
     --strict-models)      STRICT_MODELS="true"; STRICT_MODELS_EXPLICIT=true; shift ;;
     --no-strict-models)   STRICT_MODELS="false"; STRICT_MODELS_EXPLICIT=true; shift ;;
+    --max-instances)      require_arg "$@"; MAX_INSTANCES="$2"; shift 2 ;;
+    --concurrency)        require_arg "$@"; CONCURRENCY="$2"; shift 2 ;;
     --read-timeout)       require_arg "$@"; UPSTREAM_READ_TIMEOUT="$2"; READ_TIMEOUT_EXPLICIT=true; shift 2 ;;
     --timeout)            require_arg "$@"; CLOUD_RUN_TIMEOUT="$2"; CLOUD_RUN_TIMEOUT_EXPLICIT=true; shift 2 ;;
     --update-env-only)    UPDATE_ENV_ONLY=true; shift ;;
@@ -185,6 +205,7 @@ while [[ $# -gt 0 ]]; do
     --rebuild)            FORCE_REBUILD=true; shift ;;
     --allow-org-bypass)   ALLOW_ORG_BYPASS=true; shift ;;
     --show-key)           SHOW_EXISTING_KEY=true; shift ;;
+    --no-print-key)       NO_PRINT_KEY=true; shift ;;
     --teardown)           TEARDOWN=true; shift ;;
     -y|--yes)             AUTO_YES=true; shift ;;
     -h|--help)            usage; exit 0 ;;
@@ -206,6 +227,21 @@ fi
 
 if [[ ! "${CLOUD_RUN_TIMEOUT}" =~ ^[0-9]+$ ]] || (( CLOUD_RUN_TIMEOUT < 1 || CLOUD_RUN_TIMEOUT > 3600 )); then
   err "--timeout must be between 1 and 3600 seconds (got '${CLOUD_RUN_TIMEOUT}')."
+  exit 1
+fi
+
+if [[ ! "${MAX_INSTANCES}" =~ ^[0-9]+$ ]] || (( MAX_INSTANCES < 1 || MAX_INSTANCES > 100 )); then
+  err "--max-instances must be between 1 and 100 (got '${MAX_INSTANCES}')."
+  exit 1
+fi
+
+if [[ ! "${CONCURRENCY}" =~ ^[0-9]+$ ]] || (( CONCURRENCY < 1 || CONCURRENCY > 1000 )); then
+  err "--concurrency must be between 1 and 1000 (got '${CONCURRENCY}')."
+  exit 1
+fi
+
+if [[ ! "${MAX_REQUEST_BYTES}" =~ ^[0-9]+$ ]] || (( MAX_REQUEST_BYTES < 1024 )); then
+  err "MAX_REQUEST_BYTES must be an integer >= 1024 (got '${MAX_REQUEST_BYTES}')."
   exit 1
 fi
 
@@ -291,6 +327,11 @@ export CLOUDSDK_CORE_PROJECT="${PROJECT_ID}"
 
 SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 BUILD_SA_EMAIL="${BUILD_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+RUNTIME_ROLE_FULL="projects/${PROJECT_ID}/roles/${RUNTIME_ROLE_ID}"
+
+should_print_secret() {
+  [[ -t 1 && "${AUTO_YES}" == "false" && "${NO_PRINT_KEY}" == "false" ]]
+}
 
 # ------------------------------------------------------------------------------
 # Helper functions: secret generation, rotation, active version lookup, verification
@@ -435,6 +476,7 @@ if [[ "${TEARDOWN}" == "true" ]]; then
   echo "  - Secret Manager Key : ${SECRET_NAME} (all versions)"
   echo "  - Container Images   : ${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}"
   echo "  - Service Accounts   : ${SA_EMAIL}, ${BUILD_SA_EMAIL} (+ IAM bindings)"
+  echo "  - Custom IAM Role    : ${RUNTIME_ROLE_FULL}"
   echo ""
   if [[ "${AUTO_YES}" == "false" ]]; then
     if [[ ! -t 0 ]]; then
@@ -464,10 +506,12 @@ if [[ "${TEARDOWN}" == "true" ]]; then
     --policy-names="${SERVICE_NAME}-delete-old,${SERVICE_NAME}-keep-latest-2" \
     --quiet >/dev/null 2>&1 || true
 
-  info "Removing project IAM bindings & Service Accounts..."
+  info "Removing project IAM bindings, Custom Role & Service Accounts..."
+  gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${SA_EMAIL}" --role="${RUNTIME_ROLE_FULL}" --condition=None --quiet >/dev/null 2>&1 || true
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${SA_EMAIL}" --role="roles/aiplatform.user" --condition=None --quiet >/dev/null 2>&1 || true
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${BUILD_SA_EMAIL}" --role="roles/run.builder" --condition=None --quiet >/dev/null 2>&1 || true
   gcloud projects remove-iam-policy-binding "${PROJECT_ID}" --member="serviceAccount:${BUILD_SA_EMAIL}" --role="roles/serviceusage.serviceUsageConsumer" --condition=None --quiet >/dev/null 2>&1 || true
+  gcloud iam roles delete "${RUNTIME_ROLE_ID}" --project "${PROJECT_ID}" --quiet >/dev/null 2>&1 || true
   gcloud iam service-accounts delete "${SA_EMAIL}" --project "${PROJECT_ID}" --quiet 2>/dev/null || true
   gcloud iam service-accounts delete "${BUILD_SA_EMAIL}" --project "${PROJECT_ID}" --quiet 2>/dev/null || true
 
@@ -501,7 +545,7 @@ envs = {
     if "name" in i and "value" in i
 }
 disable_def = envs.get("DISABLE_DEFAULT_ALIASES", "").strip().lower() in {"1", "true", "yes"}
-strict = envs.get("STRICT_MODELS", "").strip().lower() in {"1", "true", "yes"}
+strict = envs.get("STRICT_MODELS", "true").strip().lower() in {"1", "true", "yes"}
 
 def parse_raw(raw: str):
     raw = raw.strip()
@@ -562,6 +606,7 @@ SUMMARY_INFO="$(
   UPSTREAM_READ_TIMEOUT="${UPSTREAM_READ_TIMEOUT}" \
   DISABLE_DEFAULT_ALIASES="${DISABLE_DEFAULT_ALIASES}" \
   STRICT_MODELS="${STRICT_MODELS}" \
+  MAX_REQUEST_BYTES="${MAX_REQUEST_BYTES}" \
   MODEL_ALIASES="${MODEL_ALIASES}" \
   SET_MODELS_RAW="${SET_MODELS_RAW}" \
   REMOVE_MODELS_RAW="${REMOVE_MODELS_RAW}" \
@@ -570,6 +615,7 @@ SUMMARY_INFO="$(
   READ_TIMEOUT_EXPLICIT="${READ_TIMEOUT_EXPLICIT}" \
   DISABLE_DEFAULTS_EXPLICIT="${DISABLE_DEFAULTS_EXPLICIT}" \
   STRICT_MODELS_EXPLICIT="${STRICT_MODELS_EXPLICIT}" \
+  MAX_REQUEST_BYTES_EXPLICIT="${MAX_REQUEST_BYTES_EXPLICIT}" \
   CLEAR_ALIASES="${CLEAR_ALIASES}" \
   SERVICE_EXISTS="${SERVICE_EXISTS}" \
   python3 - "${TMP_EXISTING_JSON}" "${TMP_ENV_FILE}" <<'PYEOF'
@@ -621,6 +667,9 @@ if os.environ["DISABLE_DEFAULTS_EXPLICIT"] == "true" or "DISABLE_DEFAULT_ALIASES
 if os.environ["STRICT_MODELS_EXPLICIT"] == "true" or "STRICT_MODELS" not in env_map:
     env_map["STRICT_MODELS"] = str(os.environ["STRICT_MODELS"])
 
+if os.environ["MAX_REQUEST_BYTES_EXPLICIT"] == "true":
+    env_map["MAX_REQUEST_BYTES"] = str(os.environ["MAX_REQUEST_BYTES"])
+
 if os.environ["CLEAR_ALIASES"] == "true":
     env_map.pop("MODEL_ALIASES", None)
     env_map.pop("EXTRA_MODEL_ALIASES", None)
@@ -653,13 +702,15 @@ with open(out_path, "w", encoding="utf-8") as f:
     for k, v in env_map.items():
         f.write(f"{k}: {json.dumps(str(v))}\n")
 
-print(f"{env_map['GCP_LOCATION']}|{env_map['UPSTREAM_READ_TIMEOUT']}|{env_map.get('MODEL_ALIASES', '')}")
+print(f"{env_map['GCP_LOCATION']}|{env_map['UPSTREAM_READ_TIMEOUT']}|{env_map['STRICT_MODELS']}|{env_map.get('MODEL_ALIASES', '')}")
 PYEOF
 )"
 
 EFFECTIVE_LOCATION="${SUMMARY_INFO%%|*}"
 REST_INFO="${SUMMARY_INFO#*|}"
 EFFECTIVE_READ_TIMEOUT="${REST_INFO%%|*}"
+REST_INFO="${REST_INFO#*|}"
+EFFECTIVE_STRICT="${REST_INFO%%|*}"
 EFFECTIVE_ALIASES="${REST_INFO#*|}"
 
 # Check if billing is enabled (required for Cloud Run & Vertex AI)
@@ -705,8 +756,10 @@ echo "  Project ID       : ${PROJECT_ID}"
 echo "  Cloud Run Region : ${REGION}"
 echo "  Vertex Location  : ${EFFECTIVE_LOCATION}"
 echo "  Service Name     : ${SERVICE_NAME}"
+echo "  Scaling          : min=0 | max=${MAX_INSTANCES} | concurrency=${CONCURRENCY}"
+echo "  Strict Models    : ${EFFECTIVE_STRICT}"
 echo "  Timeouts         : read=${EFFECTIVE_READ_TIMEOUT}s (chunk/thinking) | request=${CLOUD_RUN_TIMEOUT}s (total)"
-echo "  Runtime SA       : ${SA_EMAIL}"
+echo "  Runtime SA       : ${SA_EMAIL} (${RUNTIME_ROLE_ID})"
 echo "  Build SA         : ${BUILD_SA_EMAIL}"
 echo "  Secret Name      : ${SECRET_NAME}"
 if [[ "${CLEAR_ALIASES}" == "true" ]]; then
@@ -758,7 +811,13 @@ if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
   SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format="value(status.url)")"
   verify_endpoints "${SERVICE_URL}" "${GENERATED_KEY}"
   ok "Updated '${SERVICE_NAME}' in seconds! URL: ${SERVICE_URL}"
-  [[ -n "${GENERATED_KEY}" ]] && echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
+  if [[ -n "${GENERATED_KEY}" ]]; then
+    if should_print_secret; then
+      echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
+    else
+      echo -e "  ${BOLD}New API Key :${NC} (hidden in non-interactive/--no-print-key mode — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
+    fi
+  fi
   exit 0
 fi
 
@@ -798,16 +857,21 @@ if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
   echo ""
   ok "API key rotated to version ${NEW_SECRET_VER} in seconds (all existing env vars left untouched)!"
   echo -e "  ${BOLD}Base URL    :${NC} ${SERVICE_URL}/v1"
-  echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
+  if should_print_secret; then
+    echo -e "  ${BOLD}New API Key :${NC} ${GENERATED_KEY}"
+  else
+    echo -e "  ${BOLD}New API Key :${NC} (hidden in non-interactive/--no-print-key mode — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
+  fi
   exit 0
 fi
 
 # ------------------------------------------------------------------------------
 # 3. Enable required GCP APIs (idempotent)
 # ------------------------------------------------------------------------------
-info "Enabling required GCP APIs (Cloud Run, Cloud Build, Artifact Registry, Secret Manager, Vertex AI, Resource Manager)..."
+info "Enabling required GCP APIs (Cloud Run, Cloud Build, Artifact Registry, Secret Manager, Vertex AI, IAM, Resource Manager)..."
 gcloud services enable \
   cloudresourcemanager.googleapis.com \
+  iam.googleapis.com \
   run.googleapis.com \
   cloudbuild.googleapis.com \
   artifactregistry.googleapis.com \
@@ -852,12 +916,50 @@ fi
 # Check whether BUILD_SA already had serviceUsageConsumer before binding, so we know if IAM propagation wait is needed
 HAD_BUILD_SU_ROLE="$(gcloud projects get-iam-policy "${PROJECT_ID}" --flatten="bindings[].members" --filter="bindings.role=roles/serviceusage.serviceUsageConsumer AND bindings.members=serviceAccount:${BUILD_SA_EMAIL}" --format="value(bindings.role)" 2>/dev/null || true)"
 
-info "Binding 'roles/aiplatform.user' to runtime SA (${SA_EMAIL})..."
+info "Ensuring least-privilege custom IAM role '${RUNTIME_ROLE_FULL}' (aiplatform.endpoints.predict only)..."
+ROLE_DELETED="$(gcloud iam roles describe "${RUNTIME_ROLE_ID}" --project "${PROJECT_ID}" --format="value(deleted)" 2>/dev/null || echo "NOT_FOUND")"
+if [[ "${ROLE_DELETED}" == "NOT_FOUND" ]]; then
+  if ! gcloud iam roles create "${RUNTIME_ROLE_ID}" \
+    --project "${PROJECT_ID}" \
+    --title="Vertex OpenAI Proxy Predictor" \
+    --description="Minimal prediction-only role (aiplatform.endpoints.predict) for milk-that-vertex-10 runtime SA" \
+    --permissions="aiplatform.endpoints.predict" \
+    --stage="GA" \
+    --quiet >/dev/null; then
+    err "Failed to create custom IAM role '${RUNTIME_ROLE_FULL}' (requires 'iam.roles.create' permission)."
+    exit 1
+  fi
+  ok "Created custom IAM role: ${RUNTIME_ROLE_FULL}"
+else
+  if [[ "${ROLE_DELETED}" == "True" || "${ROLE_DELETED}" == "true" ]]; then
+    info "Restoring previously deleted custom IAM role '${RUNTIME_ROLE_ID}'..."
+    gcloud iam roles undelete "${RUNTIME_ROLE_ID}" --project "${PROJECT_ID}" --quiet >/dev/null
+  fi
+  gcloud iam roles update "${RUNTIME_ROLE_ID}" \
+    --project "${PROJECT_ID}" \
+    --permissions="aiplatform.endpoints.predict" \
+    --stage="GA" \
+    --quiet >/dev/null
+  ok "Verified custom IAM role: ${RUNTIME_ROLE_FULL}"
+fi
+
+info "Binding '${RUNTIME_ROLE_FULL}' to runtime SA (${SA_EMAIL})..."
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
   --member="serviceAccount:${SA_EMAIL}" \
-  --role="roles/aiplatform.user" \
+  --role="${RUNTIME_ROLE_FULL}" \
   --condition=None \
   --quiet >/dev/null
+
+# Drop legacy broad 'roles/aiplatform.user' binding when upgrading from older deployments
+HAD_LEGACY_AI_USER="$(gcloud projects get-iam-policy "${PROJECT_ID}" --flatten="bindings[].members" --filter="bindings.role=roles/aiplatform.user AND bindings.members=serviceAccount:${SA_EMAIL}" --format="value(bindings.role)" 2>/dev/null || true)"
+if [[ -n "${HAD_LEGACY_AI_USER}" ]]; then
+  info "Removing legacy broad 'roles/aiplatform.user' binding from ${SA_EMAIL}..."
+  gcloud projects remove-iam-policy-binding "${PROJECT_ID}" \
+    --member="serviceAccount:${SA_EMAIL}" \
+    --role="roles/aiplatform.user" \
+    --condition=None \
+    --quiet >/dev/null || warn "Could not remove legacy roles/aiplatform.user binding."
+fi
 
 info "Binding 'roles/run.builder' & 'roles/serviceusage.serviceUsageConsumer' to build SA (${BUILD_SA_EMAIL})..."
 gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
@@ -1052,7 +1154,7 @@ DEPLOY_ARGS=(
   --cpu-throttling
   --memory 256Mi
   --cpu 1
-  --concurrency 40
+  --concurrency "${CONCURRENCY}"
   --min-instances 0
   --max-instances "${MAX_INSTANCES}"
   --timeout "${CLOUD_RUN_TIMEOUT}"
@@ -1108,8 +1210,12 @@ echo "Configure Cline / Roo Code / Aider / Cursor / OpenCode (OpenAI Compatible)
 echo ""
 echo -e "  ${BOLD}Base URL :${NC} ${SERVICE_URL}/v1"
 if [[ -n "${GENERATED_KEY}" ]]; then
-  echo -e "  ${BOLD}API Key  :${NC} ${GENERATED_KEY}"
-  echo -e "             ${YELLOW}(Save this key now! Stored safely in Secret Manager '${SECRET_NAME}')${NC}"
+  if should_print_secret; then
+    echo -e "  ${BOLD}API Key  :${NC} ${GENERATED_KEY}"
+    echo -e "             ${YELLOW}(Save this key now! Stored safely in Secret Manager '${SECRET_NAME}')${NC}"
+  else
+    echo -e "  ${BOLD}API Key  :${NC} (hidden in non-interactive/--no-print-key mode — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
+  fi
 else
   echo -e "  ${BOLD}API Key  :${NC} (existing secret reused — run './deploy.sh --project ${PROJECT_ID} --show-key' to view)"
 fi
