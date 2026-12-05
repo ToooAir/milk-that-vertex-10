@@ -49,7 +49,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 `deploy.sh` 已針對各種 `gcloud` 環境設計防呆與冪等性（可重複執行不報錯）：
 - 自動偵測 **Google Cloud Shell** 或本機終端機環境、檢查 `gcloud` 登入狀態與專案是否已綁定帳單（Billing）。
 - 若重複部署，自動保留雲端既有的 `MODEL_ALIASES`，並沿用既有 Service Account 與 Secret 金鑰（**不會每次重跑都多塞一個 Secret 版本吃掉 6 版免費上限**）。
-- 只對當前腳本執行環境指定專案（不汙染本機全域 `gcloud config`），並自動產生暫存 YAML 環境變數檔（`--env-vars-file`），自訂別名就算包含逗號、分號、`@區域` 或 JSON 也不會炸指令。
+- 只對當前腳本執行環境指定專案（不汙染本機全域 `gcloud config`），並自動產生暫存 YAML 環境變數檔（`--env-vars-file`），自訂別名就算包含逗號、分號或 JSON 也不會炸指令。
 
 ### 方式 A：免裝任何工具，直接用 GCP Cloud Shell（最推薦）
 
@@ -75,7 +75,7 @@ gcloud auth login
 ./deploy.sh --help
 # -p, --project ID        指定 GCP Project ID（未填則自動抓取 gcloud 當前專案或互動詢問）
 # -r, --region REGION     指定 Cloud Run 區域（預設 us-central1，最省錢 100% Free Tier）
-# -l, --location LOC      指定 Vertex AI 端點區域（預設 global）
+# -l, --location LOC      指定 Vertex AI 端點（預設 global 容量最大最齊全，通常無需修改）
 # -a, --aliases STR       自訂模型別名對應字串（未指定時重跑腳本會自動保留雲端既有別名）
 #     --clear-aliases     清空自訂別名，恢復為內建預設清單
 #     --update-env-only   秒級更新環境變數與模型別名（免重編 Docker、零 Cloud Build 消耗）
@@ -101,16 +101,16 @@ gcloud auth login
 
 *(提示：即使沒設定別名，你也可以直接在 Coding Agent 填入完整的 `publisher/model-id`，代理會 100% 原樣透傳！)*
 
-### 自訂別名語法支援（含 `@location` 跨區模型路由）
+### 自訂別名語法支援
 
-支援以下兩種格式（自動識別），若部分支援 OpenAI 端點的 MaaS 模型位於特定區域或多區域（如 `us`、`eu`、`us-east5`），可在伺服器端環境變數目標後方加上 `@區域`（僅限伺服器端別名生效，外部請求不可動態注入 `@區域`）：
-1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model[@區域]`**：
+支援以下兩種格式（自動識別）：
+1. **分號 `;`（推薦）、逗號 `,` 或換行分隔的 `別名=publisher/model`**：
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;llama=meta/llama-4-maverick-17b-128e-instruct-maas@us-east5
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;pro=google/gemini-3.1-pro-preview
    ```
 2. **JSON 物件格式**：
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "llama": "meta/llama-4-maverick-17b-128e-instruct-maas@us-east5"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
    ```
 
 若希望停用內建的 4 個預設別名、只保留你自己定義的清單，可額外設定 `DISABLE_DEFAULT_ALIASES=true`。

@@ -18,40 +18,37 @@ from google.auth.transport.requests import Request as GoogleAuthRequest
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger("vertex-openai-proxy")
 
-# Strict allowlist for Vertex AI locations (prevents SSRF / token exfiltration via hostname injection)
-LOCATION_RE = re.compile(r"^(?:global|us|eu|[a-z]{2,20}-[a-z]{2,20}[0-9]{1,2})$")
+# Strict allowlist for Vertex AI location (default 'global' is recommended for best quota & model coverage)
+LOCATION_RE = re.compile(r"^(?:global|[a-z]{2,20}-[a-z]{2,20}[0-9]{1,2})$")
 
 
 def validate_location(loc: str) -> str:
     cleaned = loc.strip().lower()
     if not LOCATION_RE.fullmatch(cleaned):
         raise ValueError(
-            f"Invalid Vertex AI location '{loc}'. Expected 'global', 'us', 'eu', or a GCP region like 'us-central1'."
+            f"Invalid Vertex AI location '{loc}'. Keep default 'global' or specify a valid GCP region like 'us-central1'."
         )
     return cleaned
 
 
 PROJECT_ID = os.environ["GCP_PROJECT_ID"].strip()
-DEFAULT_LOCATION = validate_location(os.environ.get("GCP_LOCATION", "global") or "global")
+LOCATION = validate_location(os.environ.get("GCP_LOCATION", "global") or "global")
 PROXY_API_KEY = os.environ["PROXY_API_KEY"]
 READ_TIMEOUT = float(os.environ.get("UPSTREAM_READ_TIMEOUT", "600"))
 TOKEN_REFRESH_BUFFER = datetime.timedelta(minutes=5)
 
-
-def build_upstream_url(location: str) -> str:
-    loc = validate_location(location)
-    if loc == "global":
-        return (
-            f"https://aiplatform.googleapis.com/v1/projects/{PROJECT_ID}"
-            f"/locations/global/endpoints/openapi/chat/completions"
-        )
-    return (
-        f"https://{loc}-aiplatform.googleapis.com/v1/projects/{PROJECT_ID}"
-        f"/locations/{loc}/endpoints/openapi/chat/completions"
+if LOCATION == "global":
+    UPSTREAM_URL = (
+        f"https://aiplatform.googleapis.com/v1/projects/{PROJECT_ID}"
+        f"/locations/global/endpoints/openapi/chat/completions"
+    )
+else:
+    UPSTREAM_URL = (
+        f"https://{LOCATION}-aiplatform.googleapis.com/v1/projects/{PROJECT_ID}"
+        f"/locations/{LOCATION}/endpoints/openapi/chat/completions"
     )
 
-
-# 預設短名稱對應表（可透過 MODEL_ALIASES 新增/覆寫；支援在環境變數內用 publisher/model@location 指定特定區域）
+# 預設短名稱對應表（可透過環境變數 MODEL_ALIASES 新增/覆寫，或設 DISABLE_DEFAULT_ALIASES=true 停用預設）
 DEFAULT_MODEL_ALIASES: dict[str, str] = {
     "deepseek-v4.1-flash": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
     "gemini-3.8-flash": "google/gemini-3.8-flash",
@@ -61,7 +58,7 @@ DEFAULT_MODEL_ALIASES: dict[str, str] = {
 
 
 def parse_alias_env(raw: str) -> dict[str, str]:
-    """解析自訂模型別名環境變數，同時支援 JSON 物件與分號/逗號/換行分隔的 alias=publisher/model[@location] 格式。"""
+    """解析自訂模型別名環境變數，同時支援 JSON 物件與分號/逗號/換行分隔的 alias=publisher/model 格式。"""
     raw = raw.strip()
     if not raw:
         return {}
@@ -90,8 +87,7 @@ def parse_alias_env(raw: str) -> dict[str, str]:
     return aliases
 
 
-def build_model_routes() -> dict[str, tuple[str, str]]:
-    """在啟動時解析並驗證所有別名的目標模型與區域；客戶端請求不可動態指定 @location。"""
+def load_model_aliases() -> dict[str, str]:
     disable_defaults = os.environ.get("DISABLE_DEFAULT_ALIASES", "").strip().lower() in {
         "1",
         "true",
@@ -102,28 +98,10 @@ def build_model_routes() -> dict[str, tuple[str, str]]:
         raw = os.environ.get(env_name, "")
         if raw.strip():
             merged.update(parse_alias_env(raw))
-
-    routes: dict[str, tuple[str, str]] = {}
-    for alias, target in merged.items():
-        if "@" in target:
-            model_id, loc = target.rsplit("@", 1)
-            model_id = model_id.strip()
-            if not model_id:
-                raise ValueError(f"Empty model ID in alias '{alias}={target}'")
-            routes[alias] = (model_id, validate_location(loc))
-        else:
-            routes[alias] = (target.strip(), DEFAULT_LOCATION)
-    return routes
+    return merged
 
 
-def resolve_model_and_location(raw_model: str) -> tuple[str, str]:
-    """僅在命中伺服器端別名表時套用模型與區域轉換；未命中則一律走預設區域，封死客戶端 SSRF。"""
-    if raw_model in MODEL_ROUTES:
-        return MODEL_ROUTES[raw_model]
-    return raw_model, DEFAULT_LOCATION
-
-
-MODEL_ROUTES = build_model_routes()
+MODEL_ALIASES = load_model_aliases()
 token_lock = asyncio.Lock()
 
 
@@ -168,10 +146,10 @@ async def get_access_token(app: FastAPI, force_refresh: bool = False) -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(
-        "Starting proxy for project=%s default_location=%s aliases=%d read_timeout=%ss",
+        "Starting proxy for project=%s location=%s aliases=%d read_timeout=%ss",
         PROJECT_ID,
-        DEFAULT_LOCATION,
-        len(MODEL_ROUTES),
+        LOCATION,
+        len(MODEL_ALIASES),
         READ_TIMEOUT,
     )
     app.state.credentials = None
@@ -238,8 +216,9 @@ async def healthz():
 async def list_models(request: Request):
     verify_api_key(request)
     now = int(time.time())
-    target_models = [model_id for model_id, _ in MODEL_ROUTES.values()]
-    model_ids = list(dict.fromkeys(list(MODEL_ROUTES.keys()) + target_models))
+    model_ids = list(
+        dict.fromkeys(list(MODEL_ALIASES.keys()) + list(MODEL_ALIASES.values()))
+    )
     return {
         "object": "list",
         "data": [
@@ -279,10 +258,7 @@ async def chat_completions(request: Request):
     if not raw_model:
         raise HTTPException(status_code=400, detail="Field 'model' is required")
 
-    resolved_model, target_location = resolve_model_and_location(raw_model)
-    payload["model"] = resolved_model
-    upstream_url = build_upstream_url(target_location)
-
+    payload["model"] = MODEL_ALIASES.get(raw_model, raw_model)
     client: httpx.AsyncClient = request.app.state.client
 
     try:
@@ -300,7 +276,7 @@ async def chat_completions(request: Request):
     if payload.get("stream"):
         upstream: httpx.Response | None = None
         try:
-            req = client.build_request("POST", upstream_url, json=payload, headers=headers)
+            req = client.build_request("POST", UPSTREAM_URL, json=payload, headers=headers)
             upstream = await client.send(req, stream=True)
 
             # 若恰逢權杖在網路傳輸瞬間過期收到 401，強制重刷一次權杖重試
@@ -309,7 +285,7 @@ async def chat_completions(request: Request):
                 upstream = None
                 access_token = await get_access_token(request.app, force_refresh=True)
                 headers["Authorization"] = f"Bearer {access_token}"
-                req = client.build_request("POST", upstream_url, json=payload, headers=headers)
+                req = client.build_request("POST", UPSTREAM_URL, json=payload, headers=headers)
                 upstream = await client.send(req, stream=True)
 
             # 上游若回 400/403/404/429，必須直接還原狀態碼與錯誤內容，不可包成 SSE 200
@@ -361,11 +337,11 @@ async def chat_completions(request: Request):
         )
 
     try:
-        upstream = await client.post(upstream_url, json=payload, headers=headers)
+        upstream = await client.post(UPSTREAM_URL, json=payload, headers=headers)
         if upstream.status_code == 401:
             access_token = await get_access_token(request.app, force_refresh=True)
             headers["Authorization"] = f"Bearer {access_token}"
-            upstream = await client.post(upstream_url, json=payload, headers=headers)
+            upstream = await client.post(UPSTREAM_URL, json=payload, headers=headers)
     except IAMAuthError as exc:
         return openai_error_response(
             502, f"GCP IAM token refresh failed: {exc}", "iam_auth_error"

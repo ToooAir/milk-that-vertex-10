@@ -95,14 +95,14 @@ You never need to edit `main.py` or rebuild the Docker image just to add or rena
 
 ### Adding or Overriding Aliases (`MODEL_ALIASES`)
 
-`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats, plus optional server-side `@location` suffixes for regional/multi-region OpenAI-compatible MaaS endpoints (`global`, `us`, `eu`, or regions like `us-east5`; client requests cannot inject `@location`):
-1. **Semicolon / comma / newline separated `alias=publisher/model[@location]` pairs** *(semicolons recommended)*:
+`main.py` supports `MODEL_ALIASES` (and `EXTRA_MODEL_ALIASES`) in two formats:
+1. **Semicolon / comma / newline separated `alias=publisher/model` pairs** *(semicolons recommended)*:
    ```text
-   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;llama=meta/llama-4-maverick-17b-128e-instruct-maas@us-east5
+   ds=deepseek-ai/deepseek-v4.1-flash-1017-maas;fast=google/gemini-2.5-flash;pro=google/gemini-3.1-pro-preview
    ```
 2. **JSON object**:
    ```json
-   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "llama": "meta/llama-4-maverick-17b-128e-instruct-maas@us-east5"}
+   {"ds": "deepseek-ai/deepseek-v4.1-flash-1017-maas", "fast": "google/gemini-2.5-flash"}
    ```
 
 Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases.

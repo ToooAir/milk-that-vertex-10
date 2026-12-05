@@ -114,9 +114,9 @@ Usage: ./deploy.sh [OPTIONS]
 Options:
   -p, --project ID          GCP Project ID (auto-detected from gcloud if omitted)
   -r, --region REGION       Cloud Run region (default: us-central1 for 100% Free Tier)
-  -l, --location LOC        Default Vertex AI location: global, us, eu, or region (default: global)
+  -l, --location LOC        Vertex AI endpoint location (default: global — recommended)
   -s, --service NAME        Cloud Run service name (default: vertex-openai-proxy)
-  -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;llama=meta/...@us-east5"
+  -a, --aliases STR         Custom model aliases, e.g. "ds=deepseek-ai/...;fast=google/..."
       --clear-aliases       Clear custom MODEL_ALIASES and revert to built-in defaults
       --read-timeout SEC    Max idle seconds between upstream chunks / thinking TTFB (default: 600)
       --timeout SEC         Cloud Run max total request wall-clock seconds, up to 3600 (default: 1800)
@@ -161,8 +161,8 @@ done
 
 # Validate location & timeout values up front before calling GCP APIs
 GCP_LOCATION="$(printf '%s' "${GCP_LOCATION}" | tr '[:upper:]' '[:lower:]')"
-if [[ ! "${GCP_LOCATION}" =~ ^(global|us|eu|[a-z]{2,20}-[a-z]{2,20}[0-9]{1,2})$ ]]; then
-  err "Invalid Vertex AI location '${GCP_LOCATION}'. Expected 'global', 'us', 'eu', or a region like 'us-central1'."
+if [[ ! "${GCP_LOCATION}" =~ ^(global|[a-z]{2,20}-[a-z]{2,20}[0-9]{1,2})$ ]]; then
+  err "Invalid Vertex AI location '${GCP_LOCATION}'. Keep default 'global' or pass a valid region like 'us-central1'."
   exit 1
 fi
 
