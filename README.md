@@ -17,7 +17,7 @@ Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoin
 2. Downloading a Service Account JSON key to your laptop is a security nightmare.
 3. Its native OpenAI endpoint returns `404` on `GET /v1/models` (breaking Coding Agent connection checks) and throws `400 Malformed publisher model` if you forget the `publisher/` prefix.
 
-**`milk-that-vertex-10`** puts a single-file (~150 MB image, 256 MiB RAM, ~1–2s cold start) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier** — preserving 100% of native payload fields (`reasoning_content`, etc.) with zero database dependencies:
+**`milk-that-vertex-10`** puts a single-file (~80 MB compressed image, 256 MiB RAM, ~1–2s cold start) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier** — preserving `reasoning_content`, `tools`, and native Vertex payload fields with zero database dependencies:
 
 ```text
 [Any Coding Agent]                 [Cloud Run (Always Free)]              [Vertex AI Global]
@@ -37,7 +37,7 @@ Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenA
 | **Cloud Run** | **180,000 vCPU-sec**, **360,000 GiB-sec**, **2M requests** *(Request-based billing)* | Explicitly passes `--cpu-throttling` + `--min-instances=0` + `256Mi` RAM, and uses `exec uvicorn` (PID 1) so scale-down exits immediately without burning 10s shutdown billing. |
 | **Network Egress** | **1 GiB/month** outbound from **North America** *(excl. China/Australia)* | Defaults to `us-central1` (Tier 1 compute + NA free egress). |
 | **Cloud Storage** | **5 GB-months** Standard Storage in **`us-central1`, `us-west1`, `us-east1` ONLY** | `gcloud run deploy --source .` creates a `run-sources-*` bucket in your chosen region — sticking to `us-central1` keeps this bucket 100% free! |
-| **Artifact Registry** | **0.5 GB** total storage *(Container Scanning must stay disabled)* | ~150 MB image + `deploy.sh` automatically enforces a package-scoped cleanup rule retaining only the **latest 2 versions**. |
+| **Artifact Registry** | **0.5 GB** total storage *(Container Scanning must stay disabled)* | ~80 MB compressed image + `deploy.sh` automatically enforces a package-scoped cleanup rule retaining only the **latest 2 versions**. |
 | **Secret Manager** | **6 active versions** (`Enabled` + `Disabled`), **10,000 read ops** | Uses 1 secret (`vertex-proxy-key`). Cloud Run reads it only on cold start; `--rotate-key` pins the new version and auto-destroys versions older than the latest 2 *(note: revisions >2 rotations old cannot be rolled back to once their key version is destroyed)*. |
 | **Cloud Build** | **2,500 build-minutes/month** (`e2-standard-2` default pool) | Each build takes < 1 minute. Updating aliases via `--update-env-only` uses **0 build minutes**. |
 | **Cloud Logging** | **50 GiB/month** (`_Default` bucket, 30-day retention) | Minimal structured startup/request logs. |
@@ -46,7 +46,7 @@ Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenA
 
 ## Quick Start: One-Click Deployment (`deploy.sh`)
 
-`deploy.sh` automatically checks your `gcloud` environment (Cloud Shell vs. local terminal), verifies authentication & billing status, creates a **least-privilege Custom IAM Role (`aiplatform.endpoints.predict` only)** and dedicated Service Accounts isolated from the default Compute Engine Editor SA, manages Secret Manager keys idempotently (auto-hiding plaintext keys in non-interactive/CI runs), uploads only the 3 container build files via `.gcloudignore`, deploys Cloud Run with strict Free Tier & security defaults (`STRICT_MODELS=true`, `max-instances=1`, `concurrency=20`, public Swagger disabled, `--require-hashes` dependencies), and merges package-scoped Artifact Registry cleanup rules.
+`deploy.sh` is fully idempotent: it checks your `gcloud` environment (Cloud Shell vs. local terminal), verifies auth & billing, provisions isolated Service Accounts and Secret Manager keys without mutating your global `gcloud config`, and deploys Cloud Run with strict Free Tier and security defaults (see [Security & Operational Notes](#security--operational-notes)).
 
 ### Option A: Zero-Install via Google Cloud Shell (Recommended)
 
@@ -121,9 +121,6 @@ When Google or partner publishers release new models (or retire old snapshots), 
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(Cache: $0.15)* | **~1.85M** *(5M+ w/ cache)* | Multi-file architecture & hard debugging |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(promo until 2026-12-31; $1.50/$7.50 after)* | **~7.5M** *(~3.75M in 2027)* | Half-price promo window (switch to `gemini-4-hydrogen` once promo ends) |
 
-> [!TIP]
-> **Need another model later?** Model lineups evolve constantly (e.g., `qwen/qwen3-coder-480b-a35b-instruct-maas`, `moonshotai/kimi-k2-thinking-maas`, or future Gemini / DeepSeek releases). Whenever you need a different model, simply look up its `publisher/model-id` in Vertex AI Model Garden and either paste it directly into your Agent or bind it in 3 seconds with `./deploy.sh --set-model <alias>=<publisher/model-id>`!
-
 ### Bulk Configuration via `MODEL_ALIASES` (Advanced)
 
 You can also pass multiple aliases at once via `-a` / `MODEL_ALIASES` in semicolon/comma `alias=publisher/model` format (`"ds=deepseek-ai/...;fast=google/..."`) or JSON (`'{"ds":"deepseek-ai/..."}'`). Set `DISABLE_DEFAULT_ALIASES=true` if you want `/v1/models` to expose **only** your custom aliases, or `--clear-aliases --update-env-only` to reset back to built-in defaults.
@@ -187,16 +184,12 @@ Google Developer Program $10 credits apply to `CLOUD` and `GEO` first-party Goog
 
 ## Security & Operational Notes
 
-- **Hardened by Default**: `deploy.sh` provisions a **custom prediction-only IAM role (`aiplatform.endpoints.predict` only — cannot launch GPU training jobs or deploy endpoints)**, enables **`STRICT_MODELS=true`** allowlisting, caps scaling to `--max-instances=1` / `--concurrency=20`, blocks `n > 1` cost-multiplier requests (`MAX_COMPLETION_N=1`), caps JSON request bodies at `8 MiB`, disables public `/docs` & `/openapi.json`, pins the container base image digest + 0-CVE SHA-256 hashed dependencies, and restricts source uploads to 3 files via `.gcloudignore`. *(If upgrading from an older install, run one full `./deploy.sh --strict-models` to migrate IAM and enable the allowlist.)*
+- **Hardened by Default**: `deploy.sh` provisions a **custom prediction-only IAM role (`aiplatform.endpoints.predict` only — cannot launch GPU training jobs or deploy endpoints)**, enables **`STRICT_MODELS=true`** allowlisting, caps scaling to `--max-instances=1` / `--concurrency=20`, blocks `n > 1` cost-multiplier requests (`MAX_COMPLETION_N=1`), caps JSON request bodies at `8 MiB`, disables public `/docs` & `/openapi.json`, auto-hides plaintext keys in non-interactive/CI runs, pins the container base image digest + 0-CVE SHA-256 hashed dependencies, and restricts source uploads to 3 files via `.gcloudignore`.
 - **Public URL Trade-off**: Any internet-facing Cloud Run URL counts unauthenticated `401` requests toward the 2M/month Free Tier (adding Cloud Armor costs $18+/mo). Keep your random `*.run.app` URL private — or disable public access and tunnel locally via `gcloud run services proxy` for zero public exposure.
 - **Avoid Manual Console Drift**: If you edit the service in GCP Console later, never set `min-instances >= 1`, never switch from Request-based (`--cpu-throttling`) to Instance-based billing, and never enable paid Artifact Registry Container Scanning.
 - **Long Reasoning Streams**: Default timeouts (`UPSTREAM_READ_TIMEOUT=600s` per chunk / `--timeout=1800s` total) and pre-stream HTTP status inspection (`429`/`400` forwarded raw before opening SSE) prevent mid-stream disconnects and Agent retries that would double-bill large prompts.
 
 ---
-
-## Manual Step-by-Step Reference
-
-Prefer running raw `gcloud` commands yourself instead of `./deploy.sh`? Expand the commands inside [`deploy.sh`](./deploy.sh) — every step is plain, auditable `gcloud` CLI with zero magic wrappers.
 
 ## License
 

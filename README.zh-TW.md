@@ -21,8 +21,8 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 ```
 
 **核心特色**：
-- **極致輕量零負擔**：單檔 FastAPI + `httpx`（Docker 映像檔約 150 MB、256 MiB RAM、約 1～2 秒極速冷啟動、無資料庫依賴）。
-- **100% 透明轉發**：不攔截或過濾未知欄位，完整保留推理模型的 `reasoning_content` 與 Vertex 原生參數。
+- **極致輕量零負擔**：單檔 FastAPI + `httpx`（壓縮映像檔約 80 MB、256 MiB RAM、約 1～2 秒極速冷啟動、無資料庫依賴）。
+- **透明串流轉發**：完整保留推理模型的 `reasoning_content`、`tools` 與 Vertex 原生參數。
 - **補齊原生端點痛點**：自動補上 Coding Agent 連線檢查必備的 `GET /v1/models`（防 404），並內建短別名自動展開 `publisher/` 前綴（防 400）。
 
 ---
@@ -37,7 +37,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 | **Cloud Run 運算** | **18 萬 vCPU-秒**、**36 萬 GiB-秒**、**200 萬次請求**（限 *Request-based* 計費模式） | `deploy.sh` 強制帶入 `--cpu-throttling` ＋ `--min-instances=0` ＋ `256Mi` RAM，且 `Dockerfile` 使用 `exec uvicorn` 確保縮容收到 `SIGTERM` 瞬間退出（不浪費 10 秒關機計費）。 |
 | **網路傳出流量 (Egress)** | 每月 **1 GiB** 免費網際網路傳出（**僅限北美區域發出**，不含中國與澳洲） | 預設部署在 `us-central1`，同時享有 Tier 1 運算費率與北美 1 GiB 免費傳出額度。 |
 | **Cloud Storage 儲存** | 每月 **5 GB** Standard Storage（**僅限美國 `us-central1`、`us-west1`、`us-east1` 三區**） | **隱藏細節**：`gcloud run deploy --source .` 會在同區域自動建一個 `run-sources-*` 原始碼暫存 Bucket！選 `us-central1` 才能連這個 Bucket 都 100% 免費（選亞洲/歐洲會扣不到 1 美分的儲存/傳出費）。 |
-| **Artifact Registry** | 每月 **0.5 GB** 總儲存空間（切勿開啟付費的 Container Scanning 弱點掃描） | 單張映像檔約 150 MB，且 `deploy.sh` 自動套用專屬套件前綴清理規則，**只保留最新 2 版**並自動清除舊版。 |
+| **Artifact Registry** | 每月 **0.5 GB** 總儲存空間（切勿開啟付費的 Container Scanning 弱點掃描） | 單張壓縮映像檔約 80 MB，且 `deploy.sh` 自動套用專屬套件前綴清理規則，**只保留最新 2 版**並自動清除舊版。 |
 | **Secret Manager** | 每月 **6 個有效版本**（`Enabled` + `Disabled` 合計）、**10,000 次讀取** | 只用 1 個密碼（`vertex-proxy-key`），冷啟動才讀一次；`--rotate-key` 綁定新版本號並自動銷毀超過最新 2 版的舊金鑰（`Destroyed` 免費；註：超過 2 次輪換前的極舊 Revision 因舊金鑰已銷毀將無法退回啟動）。 |
 | **Cloud Build** | 每月 **2,500 分鐘**免費建置時間（預設 `e2-standard-2` 集區） | 建置一次不到 1 分鐘；日後改模型別名用 `--update-env-only` **完全不跑 Cloud Build**。 |
 | **Cloud Logging** | 每月 **50 GiB** 免費日誌額度（保留 30 天） | 僅輸出極精簡啟動與狀態紀錄，個人使用遠低於上限。 |
@@ -46,11 +46,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 
 ## 快速開始：一鍵部署（`deploy.sh`）
 
-`deploy.sh` 已針對各種 `gcloud` 環境設計防呆與冪等性（可重複執行不報錯）：
-- 自動偵測 **Google Cloud Shell** 或本機終端機環境、檢查 `gcloud` 登入狀態與專案是否已綁定帳單（Billing）。
-- 自動建立**最小權限自訂 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、隔離的專屬 Service Account、3 檔白名單 `.gcloudignore`、鎖定雜湊的依賴與映像檔 Digest，並預設開啟 `STRICT_MODELS=true`、關閉公開 `/docs` 與限制 `max-instances=1` / `concurrency=20`（非互動／CI 執行時自動隱藏明文 Key）。
-- 若重複部署，自動保留雲端既有的 `MODEL_ALIASES`，並沿用既有 Service Account 與 Secret 金鑰（**不會每次重跑都多塞一個 Secret 版本吃掉 6 版免費上限**）。
-- 只對當前腳本執行環境指定專案（不汙染本機全域 `gcloud config`），並自動產生暫存 YAML 環境變數檔（`--env-vars-file`），自訂別名就算包含逗號、分號或 JSON 也不會炸指令。
+`deploy.sh` 採完全冪等設計（可重複執行不報錯）：自動偵測 Cloud Shell 或本機環境、檢查認證與帳單、不汙染本機全域 `gcloud config`，重複部署時自動沿用既有 `MODEL_ALIASES`、Service Account 與 Secret 版本（不浪費 6 版免費上限），並開箱套用完整的免費額度與安全預設（詳見[安全設計與維運提醒](#安全設計與維運提醒)）。
 
 ### 方式 A：免裝任何工具，直接用 GCP Cloud Shell（最推薦）
 
@@ -131,9 +127,6 @@ gcloud auth login
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(快取讀取 $0.15)* | **約 185 萬** *(含快取約 500 萬)* | 跨檔案複雜重構與除錯攻堅主力 |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(優惠至 2026/12/31；2027 起恢復 $1.50/$7.50)* | **約 750 萬** *(漲回後 375 萬)* | 年底半價優惠款（恢復原價後與 Hydrogen 同價，可直接改用 Hydrogen） |
 
-> [!TIP]
-> **有需要其他模型隨時自己找 ID 更新上去！** 模型推陳出新極快（例如開源高 CP 值的 `qwen/qwen3-coder-480b-a35b-instruct-maas`、`moonshotai/kimi-k2-thinking-maas`，或未來新版 Gemini / DeepSeek），只要去 Vertex AI Model Garden 點 Enable 並複製出 `publisher/model-id`，隨時都能直接貼進 Agent 使用，或用 `./deploy.sh --set-model 別名=publisher/model-id` 3 秒掛上去！
-
 ### 進階批次設定（`MODEL_ALIASES` 環境變數）
 
 若想一次整批寫入多組別名，也可使用 `-a` 或 `.env` 裡的 `MODEL_ALIASES`，自動識別分號/逗號格式（`"ds=deepseek-ai/...;fast=google/..."`）與 JSON 格式（`'{"ds":"deepseek-ai/..."}'`）。若希望停用內建預設別名只顯示自訂清單，可設 `DISABLE_DEFAULT_ALIASES=true`；想一鍵還原預設則執行 `./deploy.sh --clear-aliases --update-env-only`。
@@ -197,7 +190,7 @@ Google Developer Program 每月 $10 抵用金適用於 `CLOUD` 與 `GEO` 第一�
 
 ## 安全設計與維運提醒
 
-- **開箱即用的多層防護**：`deploy.sh` 自動建立**最小權限自訂 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、預設開啟 **`STRICT_MODELS=true`** 模型白名單、鎖定 `--max-instances=1` / `--concurrency=20`、攔截 `n > 1` 倍數請求（`MAX_COMPLETION_N=1`）、單次 body 上限 `8 MiB`、關閉公開 `/docs` 與 `/openapi.json`、釘死基底映像 Digest 與 0-CVE 套件 SHA-256 雜湊，並以 `.gcloudignore` 限定只上傳 3 個建置檔案。*（若從舊版升級，請跑一次完整 `./deploy.sh --strict-models` 以遷移角色並啟用白名單。）*
+- **開箱即用的多層防護**：`deploy.sh` 自動建立**最小權限自訂 IAM 角色（僅含 `aiplatform.endpoints.predict`，無法開 GPU 訓練或部署節點）**、預設開啟 **`STRICT_MODELS=true`** 模型白名單、鎖定 `--max-instances=1` / `--concurrency=20`、攔截 `n > 1` 倍數請求（`MAX_COMPLETION_N=1`）、單次 body 上限 `8 MiB`、關閉公開 `/docs` 與 `/openapi.json`、非互動／CI 自動隱藏明文 Key、釘死基底映像 Digest 與 0-CVE 套件 SHA-256 雜湊，並以 `.gcloudignore` 限定只上傳 3 個建置檔案。
 - **公開網址的取捨**：Cloud Run 公開端點即使回 `401` 仍計入每月 200 萬次免費請求（加裝 Cloud Armor 月費 $18+ 美金不划算）。請勿公開散播你的隨機 `*.run.app` 網址；若追求零對外暴露，可關閉公開存取並改在本機用 `gcloud run services proxy` 轉發。
 - **避免在 GCP Console 手動改壞免費額度**：日後若到網頁 Console 檢視設定，切勿把 `min-instances` 調成 `1`、切勿改成 Instance-based billing（拿掉 `--cpu-throttling`）、也切勿開啟付費的 Artifact Registry Container Scanning。
 - **長推理串流與錯誤透傳**：預設 `UPSTREAM_READ_TIMEOUT=600s`（單段思考等待）搭配 Cloud Run `--timeout=1800s`（請求總時長），且在開啟 SSE 串流前先檢查上游狀態碼（`429`/`400` 原樣回傳），避免長串流中斷或假死觸發 Agent 重試而重複扣款。
