@@ -38,7 +38,7 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 | **網路傳出流量 (Egress)** | 每月 **1 GiB** 免費網際網路傳出（**僅限北美區域發出**，不含中國與澳洲） | 預設部署在 `us-central1`，同時享有 Tier 1 運算費率與北美 1 GiB 免費傳出額度。 |
 | **Cloud Storage 儲存** | 每月 **5 GB** Standard Storage（**僅限美國 `us-central1`、`us-west1`、`us-east1` 三區**） | **隱藏細節**：`gcloud run deploy --source .` 會在同區域自動建一個 `run-sources-*` 原始碼暫存 Bucket！選 `us-central1` 才能連這個 Bucket 都 100% 免費（選亞洲/歐洲會扣不到 1 美分的儲存/傳出費）。 |
 | **Artifact Registry** | 每月 **0.5 GB** 總儲存空間（切勿開啟付費的 Container Scanning 弱點掃描） | 單張映像檔約 150 MB，且 `deploy.sh` 自動套用專屬套件前綴清理規則，**只保留最新 2 版**並自動清除舊版。 |
-| **Secret Manager** | 每月 **6 個有效版本**（`Enabled` + `Disabled` 合計）、**10,000 次讀取** | 只用 1 個密碼（`vertex-proxy-key`），Cloud Run 僅在冷啟動時讀取一次；使用 `--rotate-key` 換金鑰時會自動銷毀舊版（`Destroyed` 狀態不計費）。 |
+| **Secret Manager** | 每月 **6 個有效版本**（`Enabled` + `Disabled` 合計）、**10,000 次讀取** | 只用 1 個密碼（`vertex-proxy-key`），冷啟動才讀一次；`--rotate-key` 綁定新版本號並自動銷毀超過最新 2 版的舊金鑰（`Destroyed` 免費；註：超過 2 次輪換前的極舊 Revision 因舊金鑰已銷毀將無法退回啟動）。 |
 | **Cloud Build** | 每月 **2,500 分鐘**免費建置時間（預設 `e2-standard-2` 集區） | 建置一次不到 1 分鐘；日後改模型別名用 `--update-env-only` **完全不跑 Cloud Build**。 |
 | **Cloud Logging** | 每月 **50 GiB** 免費日誌額度（保留 30 天） | 僅輸出極精簡啟動與狀態紀錄，個人使用遠低於上限。 |
 

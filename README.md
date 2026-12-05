@@ -38,7 +38,7 @@ Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenA
 | **Network Egress** | **1 GiB/month** outbound from **North America** *(excl. China/Australia)* | Defaults to `us-central1` (Tier 1 compute + NA free egress). |
 | **Cloud Storage** | **5 GB-months** Standard Storage in **`us-central1`, `us-west1`, `us-east1` ONLY** | `gcloud run deploy --source .` creates a `run-sources-*` bucket in your chosen region — sticking to `us-central1` keeps this bucket 100% free! |
 | **Artifact Registry** | **0.5 GB** total storage *(Container Scanning must stay disabled)* | ~150 MB image + `deploy.sh` automatically enforces a package-scoped cleanup rule retaining only the **latest 2 versions**. |
-| **Secret Manager** | **6 active versions** (`Enabled` + `Disabled`), **10,000 read ops** | Uses 1 secret (`vertex-proxy-key`). Cloud Run reads it only on cold start; `deploy.sh --rotate-key` auto-destroys old versions (`Destroyed` versions cost $0). |
+| **Secret Manager** | **6 active versions** (`Enabled` + `Disabled`), **10,000 read ops** | Uses 1 secret (`vertex-proxy-key`). Cloud Run reads it only on cold start; `--rotate-key` pins the new version and auto-destroys versions older than the latest 2 *(note: revisions >2 rotations old cannot be rolled back to once their key version is destroyed)*. |
 | **Cloud Build** | **2,500 build-minutes/month** (`e2-standard-2` default pool) | Each build takes < 1 minute. Updating aliases via `--update-env-only` uses **0 build minutes**. |
 | **Cloud Logging** | **50 GiB/month** (`_Default` bucket, 30-day retention) | Minimal structured startup/request logs. |
 

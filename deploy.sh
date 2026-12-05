@@ -248,15 +248,127 @@ SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 BUILD_SA_EMAIL="${BUILD_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
 # ------------------------------------------------------------------------------
-# Optional Shortcut A: --show-key
+# Helper functions: secret generation, rotation, active version lookup, verification
+# ------------------------------------------------------------------------------
+generate_random_key() {
+  if command -v openssl >/dev/null 2>&1; then
+    echo "sk-vertex-$(openssl rand -hex 24)"
+  else
+    python3 -c 'import secrets; print("sk-vertex-" + secrets.token_hex(24))'
+  fi
+}
+
+resolve_initial_api_key() {
+  local candidate="${PROXY_API_KEY:-}"
+  if [[ -z "${candidate}" ]]; then
+    generate_random_key
+    return 0
+  fi
+  local lower_cand
+  lower_cand="$(printf '%s' "${candidate}" | tr '[:upper:]' '[:lower:]')"
+  if (( ${#candidate} < 24 )) || [[ "${lower_cand}" == *"replace-with"* || "${lower_cand}" == *"your-secret"* || "${lower_cand}" == *"changeme"* || "${lower_cand}" == *"example"* ]]; then
+    warn "Ignoring placeholder or weak PROXY_API_KEY; generating a strong 192-bit random key instead." >&2
+    generate_random_key
+    return 0
+  fi
+  printf '%s' "${candidate}"
+}
+
+get_mounted_secret_version() {
+  local svc_json
+  svc_json="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" --format=json 2>/dev/null || true)"
+  if [[ -z "${svc_json}" ]]; then
+    printf 'latest'
+    return 0
+  fi
+  printf '%s' "${svc_json}" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    envs = data["spec"]["template"]["spec"]["containers"][0].get("env", [])
+    for item in envs:
+        if item.get("name") == "PROXY_API_KEY":
+            ver = item.get("valueFrom", {}).get("secretKeyRef", {}).get("key", "")
+            if ver:
+                print(ver, end="")
+                sys.exit(0)
+except Exception:
+    pass
+print("latest", end="")
+'
+}
+
+add_secret_version() {
+  local new_key="$1"
+  local ver_name
+  info "Adding new API key version to Secret Manager ('${SECRET_NAME}')..." >&2
+  ver_name="$(printf "%s" "${new_key}" | gcloud secrets versions add "${SECRET_NAME}" \
+    --project "${PROJECT_ID}" \
+    --data-file=- \
+    --format="value(name)")" || return 1
+  ver_name="${ver_name##*/}"
+  [[ -n "${ver_name}" ]] || return 1
+  printf '%s' "${ver_name}"
+}
+
+get_latest_secret_version() {
+  local ver_name
+  ver_name="$(gcloud secrets versions list "${SECRET_NAME}" \
+    --project "${PROJECT_ID}" \
+    --filter="state=ENABLED" \
+    --sort-by="~createTime" \
+    --limit=1 \
+    --format="value(name)" 2>/dev/null || true)"
+  ver_name="${ver_name##*/}"
+  printf '%s' "${ver_name:-latest}"
+}
+
+prune_old_secret_versions() {
+  # Destroy older active versions beyond the latest 2 AFTER Cloud Run switches to the new version
+  local old_versions
+  old_versions="$(gcloud secrets versions list "${SECRET_NAME}" --project "${PROJECT_ID}" --filter="state!=DESTROYED" --sort-by="~createTime" --format="value(name)" | tail -n +3 || true)"
+  for ver in ${old_versions}; do
+    info "Destroying old secret version ${ver##*/} to stay strictly inside 6-version Free Tier..."
+    gcloud secrets versions destroy "${ver}" --secret="${SECRET_NAME}" --project "${PROJECT_ID}" --quiet >/dev/null || true
+  done
+}
+
+verify_endpoints() {
+  local url="$1"
+  local api_key="${2:-}"
+  if ! command -v curl >/dev/null 2>&1; then
+    return 0
+  fi
+  if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
+    ok "Health check passed (${url}/healthz -> 200 OK)."
+  else
+    warn "Health check '${url}/healthz' did not return 200 yet."
+  fi
+  if [[ -z "${api_key}" ]]; then
+    local active_ver
+    active_ver="$(get_mounted_secret_version)"
+    api_key="$(gcloud secrets versions access "${active_ver}" --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
+  fi
+  if [[ -n "${api_key}" ]]; then
+    if curl -fsS -H "Authorization: Bearer ${api_key}" "${url}/v1/models" >/dev/null 2>&1; then
+      ok "Authenticated check passed (${url}/v1/models -> 200 OK)."
+    else
+      warn "'${url}/v1/models' check failed — verify Secret Manager key or service logs."
+    fi
+  fi
+}
+
+# ------------------------------------------------------------------------------
+# Optional Shortcut A: --show-key (reads exact version mounted on Cloud Run!)
 # ------------------------------------------------------------------------------
 if [[ "${SHOW_EXISTING_KEY}" == "true" && "${UPDATE_ENV_ONLY}" == "false" && "${ROTATE_KEY}" == "false" && "${TEARDOWN}" == "false" ]]; then
-  EXISTING_KEY="$(gcloud secrets versions access latest --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
+  ACTIVE_SECRET_VER="$(get_mounted_secret_version)"
+  EXISTING_KEY="$(gcloud secrets versions access "${ACTIVE_SECRET_VER}" --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
   if [[ -n "${EXISTING_KEY}" ]]; then
-    echo -e "${BOLD}Current Proxy API Key (${SECRET_NAME}):${NC} ${EXISTING_KEY}"
+    echo -e "${BOLD}Current Proxy API Key (${SECRET_NAME}:${ACTIVE_SECRET_VER}):${NC} ${EXISTING_KEY}"
     exit 0
   else
-    err "Secret '${SECRET_NAME}' not found or inaccessible in project '${PROJECT_ID}'."
+    err "Secret '${SECRET_NAME}' (version '${ACTIVE_SECRET_VER}') not found or inaccessible in project '${PROJECT_ID}'."
     exit 1
   fi
 fi
@@ -304,73 +416,6 @@ if [[ "${TEARDOWN}" == "true" ]]; then
   echo "  gcloud storage rm -r gs://run-sources-${PROJECT_ID}-${REGION}"
   exit 0
 fi
-
-# ------------------------------------------------------------------------------
-# Helper functions: secret generation, rotation, verification
-# ------------------------------------------------------------------------------
-generate_random_key() {
-  if command -v openssl >/dev/null 2>&1; then
-    echo "sk-vertex-$(openssl rand -hex 24)"
-  else
-    python3 -c 'import secrets; print("sk-vertex-" + secrets.token_hex(24))'
-  fi
-}
-
-add_secret_version() {
-  local new_key="$1"
-  local ver_name
-  info "Adding new API key version to Secret Manager ('${SECRET_NAME}')..." >&2
-  ver_name="$(printf "%s" "${new_key}" | gcloud secrets versions add "${SECRET_NAME}" \
-    --project "${PROJECT_ID}" \
-    --data-file=- \
-    --format="value(name)")"
-  printf '%s' "${ver_name##*/}"
-}
-
-get_latest_secret_version() {
-  local ver_name
-  ver_name="$(gcloud secrets versions list "${SECRET_NAME}" \
-    --project "${PROJECT_ID}" \
-    --filter="state=ENABLED" \
-    --sort-by="~createTime" \
-    --limit=1 \
-    --format="value(name)" 2>/dev/null || true)"
-  ver_name="${ver_name##*/}"
-  printf '%s' "${ver_name:-latest}"
-}
-
-prune_old_secret_versions() {
-  # Destroy older active versions beyond the latest 2 AFTER Cloud Run switches to the new version
-  local old_versions
-  old_versions="$(gcloud secrets versions list "${SECRET_NAME}" --project "${PROJECT_ID}" --filter="state!=DESTROYED" --sort-by="~createTime" --format="value(name)" | tail -n +3 || true)"
-  for ver in ${old_versions}; do
-    info "Destroying old secret version ${ver##*/} to stay strictly inside 6-version Free Tier..."
-    gcloud secrets versions destroy "${ver}" --secret="${SECRET_NAME}" --project "${PROJECT_ID}" --quiet >/dev/null || true
-  done
-}
-
-verify_endpoints() {
-  local url="$1"
-  local api_key="${2:-}"
-  if ! command -v curl >/dev/null 2>&1; then
-    return 0
-  fi
-  if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
-    ok "Health check passed (${url}/healthz -> 200 OK)."
-  else
-    warn "Health check '${url}/healthz' did not return 200 yet."
-  fi
-  if [[ -z "${api_key}" ]]; then
-    api_key="$(gcloud secrets versions access latest --secret="${SECRET_NAME}" --project="${PROJECT_ID}" 2>/dev/null || true)"
-  fi
-  if [[ -n "${api_key}" ]]; then
-    if curl -fsS -H "Authorization: Bearer ${api_key}" "${url}/v1/models" >/dev/null 2>&1; then
-      ok "Authenticated check passed (${url}/v1/models -> 200 OK)."
-    else
-      warn "'${url}/v1/models' check failed — verify Secret Manager key or service logs."
-    fi
-  fi
-}
 
 # Check if Cloud Run service already exists & build merged runtime configuration
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vertex-proxy.XXXXXX")"
@@ -539,7 +584,10 @@ if [[ "${UPDATE_ENV_ONLY}" == "true" ]]; then
   fi
   if [[ "${ROTATE_KEY}" == "true" ]]; then
     GENERATED_KEY="$(generate_random_key)"
-    NEW_SECRET_VER="$(add_secret_version "${GENERATED_KEY}")"
+    if ! NEW_SECRET_VER="$(add_secret_version "${GENERATED_KEY}")" || [[ -z "${NEW_SECRET_VER}" ]]; then
+      err "Failed to add new secret version to Secret Manager."
+      exit 1
+    fi
     UPDATE_EXTRA_ARGS+=(--update-secrets "PROXY_API_KEY=${SECRET_NAME}:${NEW_SECRET_VER}")
   fi
   info "Updating environment configuration on '${SERVICE_NAME}' (zero Cloud Build)..."
@@ -570,7 +618,10 @@ if [[ "${FAST_KEY_ROTATE_ONLY}" == "true" ]]; then
       --quiet
     NEW_SECRET_VER="$(get_latest_secret_version)"
   else
-    NEW_SECRET_VER="$(add_secret_version "${GENERATED_KEY}")"
+    if ! NEW_SECRET_VER="$(add_secret_version "${GENERATED_KEY}")" || [[ -z "${NEW_SECRET_VER}" ]]; then
+      err "Failed to add new secret version to Secret Manager."
+      exit 1
+    fi
   fi
   gcloud secrets add-iam-policy-binding "${SECRET_NAME}" \
     --project "${PROJECT_ID}" \
@@ -662,7 +713,7 @@ ok "Runtime & Build Service Account IAM roles configured."
 GENERATED_KEY=""
 SECRET_VERSION=""
 if ! gcloud secrets describe "${SECRET_NAME}" --project "${PROJECT_ID}" >/dev/null 2>&1; then
-  GENERATED_KEY="${PROXY_API_KEY:-$(generate_random_key)}"
+  GENERATED_KEY="$(resolve_initial_api_key)"
   info "Creating new Secret '${SECRET_NAME}' in Secret Manager..."
   printf "%s" "${GENERATED_KEY}" | gcloud secrets create "${SECRET_NAME}" \
     --project "${PROJECT_ID}" \
@@ -673,7 +724,10 @@ if ! gcloud secrets describe "${SECRET_NAME}" --project "${PROJECT_ID}" >/dev/nu
   ok "Secret '${SECRET_NAME}' created (version ${SECRET_VERSION}; 1 of 6 Free-Tier active versions used)."
 elif [[ "${ROTATE_KEY}" == "true" ]]; then
   GENERATED_KEY="$(generate_random_key)"
-  SECRET_VERSION="$(add_secret_version "${GENERATED_KEY}")"
+  if ! SECRET_VERSION="$(add_secret_version "${GENERATED_KEY}")" || [[ -z "${SECRET_VERSION}" ]]; then
+    err "Failed to add new secret version to Secret Manager."
+    exit 1
+  fi
   ok "New API key version ${SECRET_VERSION} staged in Secret Manager."
 else
   SECRET_VERSION="$(get_latest_secret_version)"
