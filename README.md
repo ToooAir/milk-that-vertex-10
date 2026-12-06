@@ -204,17 +204,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(Cache: $0.15)* | **~1.85M** *(5M+ w/ cache)* | Complex refactors & debugging |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(promo until 2026-12-31; $1.50/$7.50 after)* | **~7.5M** *(~3.75M in 2027)* | Half-price promo window |
 
-### Other Active MaaS Models ([Official Rate Card](https://cloud.google.com/model-garden/partner-models/pricing))
-
-| Model (MaaS) | Endpoint / Region | Price (In / Out per 1M) | ~$10 Token Budget | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| **gpt-oss 120B** (`openai/gpt-oss-120b-maas`) | `global` (`/endpoints/openapi`) | ~$0.09 / $0.36 | **~74M** | 128K open reasoning MoE (ultra-cheap) |
-| **Gemma 4 26B A4B** (`google/gemma-4-26b-a4b-it-maas`) | `global` (`/endpoints/openapi`) | ~$0.15 / $0.60 | **~44M** | 262K MoE (3.8B active), text + image + thinking |
-| **GLM-5.2** (`zai-org/glm-5.2-maas`) | `global` (`/endpoints/openapi`) | **$1.40 / $4.40** *(Cache: $0.14)* | **~5.2M** *(15M+ w/ cache)* | 1M-context agent & coding model |
-| **Llama 4 Scout / Maverick** | **`us-east5` only** (`/endpoints/openapi`) | **$0.25 / $0.70** · **$0.35 / $1.15** | **~21M – 31M** | Regional URL (`us-east5-aiplatform.googleapis.com`); not on `global` |
-| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | `global` (**Anthropic API**) | **$0.10 / $0.50** · **$2.00 / $10.00** | **~60M** / **~3M** | Uses Anthropic Messages API (not `/endpoints/openapi`) |
-
-To use any other active OpenAI-compatible [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, check its supported location (`global` vs regional — the proxy defaults to `GCP_LOCATION=global`), then call it directly or add it via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model alias=publisher/model-id`. *(Note: older open MaaS endpoints like `MiniMax-M2`, `Qwen3-Coder-480B`, `Kimi-K2-Thinking`, and `DeepSeek-V3.2` were retired on Oct 21, 2026 even if still shown in historical pricing tables.)*
+For another frontier-tier `global` open MaaS option on `/endpoints/openapi`, check **`zai-org/glm-5.2-maas`** ($1.40 / $4.40 per 1M, 1M context) or browse the [official Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing). To use any other [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, verify its supported region (`global` vs regional), then call it directly or add it to the proxy via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model alias=publisher/model-id`.
 
 ---
 
@@ -238,8 +228,8 @@ To use any other active OpenAI-compatible [**Model Garden**](https://console.clo
 
 *(Applies to both direct `AQ...` and proxy.)*
 
-- **Covered by $10 Credit ✅**: First-party **Pay-as-you-go MaaS** models billed per token via Vertex AI API (**DeepSeek**, Llama, Claude, Gemini). *(Click **Enable** once in Model Garden for partner models.)*
-- **Excluded ❌**: **Google Cloud Marketplace** subscriptions billed under third-party vendor contracts.
+- **Covered by $10 Credit ✅**: Google first-party models (**Gemini**) and Google-billed **Pay-as-you-go MaaS** models (e.g. **DeepSeek**). *(Partner MaaS eligibility can vary by credit program — click **Enable** in Model Garden and verify with a tiny test first.)*
+- **Excluded / Check First ❌**: **Google Cloud Marketplace** subscriptions billed under third-party vendor contracts, as well as partner SKUs excluded by specific promo credit terms (e.g. Anthropic Claude under some programs).
 - **Set Manually in GCP Console** (`deploy.sh` never touches your Billing Account or Quotas):
   1. **Spend Cap Budget (Billing → Budgets & alerts)**: GCP supports native **Spend Caps** on **Vertex AI** and **Cloud Run** (single project + single service, gross spend excluding credits). Setting a **$9–$9.50** spend cap auto-pauses new requests once reached and auto-resets on the 1st of next month *(leave a small buffer for the few-minute telemetry delay)*.
   2. **Net Alert + Rate Cap (Optional)**: Add a **$1 net** alert (include credits) to notify before any card charge, and lower **Vertex AI RPM/TPM Quotas** (IAM & Admin → Quotas) to guard against tight-loop bursts during the telemetry window.

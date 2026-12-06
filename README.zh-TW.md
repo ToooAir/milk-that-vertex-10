@@ -204,17 +204,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(快取 $0.15)* | **約 185 萬** *(含快取約 500 萬)* | 複雜重構與除錯 |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(優惠至 2026/12/31；之後 $1.50/$7.50)* | **約 750 萬** *(漲回後 375 萬)* | 年底半價優惠款 |
 
-### 其他現役 MaaS 選手比較（[官方價目表](https://cloud.google.com/model-garden/partner-models/pricing)）
-
-| 模型（MaaS） | 端點與區域 | 定價（In / Out 每 1M） | $10 大約可刷總量 | 備註 |
-| :--- | :--- | :--- | :--- | :--- |
-| **gpt-oss 120B** (`openai/gpt-oss-120b-maas`) | `global`（`/endpoints/openapi`） | 約 $0.09 / $0.36 | **約 7,400 萬** | 128K 開源推理 MoE（單價最低） |
-| **Gemma 4 26B A4B** (`google/gemma-4-26b-a4b-it-maas`) | `global`（`/endpoints/openapi`） | 約 $0.15 / $0.60 | **約 4,400 萬** | 262K MoE（3.8B 啟動），支援圖文與思考模式 |
-| **GLM-5.2** (`zai-org/glm-5.2-maas`) | `global`（`/endpoints/openapi`） | **$1.40 / $4.40** *(快取 $0.14)* | **約 520 萬** *(含快取 1,500 萬+)* | 1M Context 長程 Agent／寫程式模型 |
-| **Llama 4 Scout / Maverick** | **僅限 `us-east5`**（`/endpoints/openapi`） | **$0.25 / $0.70** · **$0.35 / $1.15** | **約 2,100 萬～3,100 萬** | 需改區域網址 `us-east5-aiplatform.googleapis.com`（不支援 `global`） |
-| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | `global`（**Anthropic API**） | **$0.10 / $0.50** · **$2.00 / $10.00** | **約 6,000 萬** / **約 300 萬** | 走 Anthropic Messages API（非 `/endpoints/openapi`） |
-
-想使用其他現役的 OpenAI 相容 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable**、確認支援區域（`global` 或特定區域；Proxy 預設為 `GCP_LOCATION=global`），即可直接呼叫或透過 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model 別名=publisher/model-id` 加入白名單。*（註：`MiniMax-M2`、`Qwen3-Coder-480B`、`Kimi-K2-Thinking`、`DeepSeek-V3.2` 等舊版開源 MaaS 雖仍出現在歷史價目表，但已於 2026/10/21 下線。）*
+如果想換另一位過線的 `global` 開源 MaaS 選手，可參考 **`zai-org/glm-5.2-maas`**（$1.40 / $4.40 每 1M、1M context），其餘模型見官方 [Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing)。要加入其他 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable** 並確認支援區域（`global` 或特定區域），即可直接呼叫或執行 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model 別名=publisher/model-id` 加入 Proxy 白名單。
 
 ---
 
@@ -238,8 +228,8 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 *（直連 `AQ...` 與 Proxy 皆適用。）*
 
-- **適用 $10 抵用金 ✅**：Vertex AI 第一方 **Pay-as-you-go MaaS** 模型（**DeepSeek**、Llama、Claude、Gemini）。*（第三方 MaaS 首次使用前請先到 Model Garden 按 **Enable**。）*
-- **不適用 ❌**：需透過 **Google Cloud Marketplace** 訂閱外部廠商授權的第三方計費項目。
+- **適用 $10 抵用金 ✅**：Google 第一方模型（**Gemini**）與由 Google 透過 Vertex AI API 計費的 **Pay-as-you-go MaaS** 模型（如 **DeepSeek**）。*（各抵免方案對第三方 MaaS 的認定可能不同，首次使用請先在 Model Garden 按 **Enable** 並小額實測確認。）*
+- **不適用／需先確認 ❌**：需透過 **Google Cloud Marketplace** 訂閱外部廠商授權的項目，以及部分促銷抵免方案明文排除的合作夥伴 SKU（例如部分方案不涵蓋 Anthropic Claude）。
 - **建議在 GCP Console 手動設定**（`deploy.sh` 不會更動帳單帳戶與配額）：
   1. **原生支出上限（Billing → 預算和提醒）**：GCP 現已支援針對 **Vertex AI** 與 **Cloud Run** 設定原生 **Spend Cap（支出上限）**（限單一專案＋單一服務、以不含抵免額的原價計算）。設為 **$9～$9.50** 達標會自動暫停新請求，並於次月 1 號自動恢復*（計費遙測有數分鐘延遲，建議比 $10 略低留緩衝）*。
   2. **實付告警＋速率上限（選配）**：可再加一條 **$1 實付告警**（含抵免額）在刷卡前通知，並於 **IAM 與管理 → 配額** 調降 Vertex AI 的 RPM／TPM，防止程式迴圈在延遲視窗內爆衝。
