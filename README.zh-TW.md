@@ -203,8 +203,9 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(快取 $0.075)* | **約 375 萬** *(含快取破千萬)* | 1M Context 高速 Agent 主力 |
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(快取 $0.15)* | **約 185 萬** *(含快取約 500 萬)* | 複雜重構與除錯 |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(優惠至 2026/12/31；之後 $1.50/$7.50)* | **約 750 萬** *(漲回後 375 萬)* | 年底半價優惠款 |
+| *（選配 `--set-model`）* | `zai-org/glm-5.2-maas` | **$1.40 / $4.40** *(快取 $0.14)* | **約 520 萬** *(含快取 1,500 萬+)* | 1M Context 開源 Agent／寫程式 |
 
-如果想換另一位過線的 `global` 開源 MaaS 選手，可參考 **`zai-org/glm-5.2-maas`**（$1.40 / $4.40 每 1M、1M context），其餘模型見官方 [Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing)。要加入其他 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable** 並確認支援區域（`global` 或特定區域），即可直接呼叫或執行 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model 別名=publisher/model-id` 加入 Proxy 白名單。
+其餘模型定價見官方 [Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing)。要加入其他 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable** 並確認支援區域（`global` 或特定區域），即可直接呼叫，或執行 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model glm-5.2=zai-org/glm-5.2-maas` 加入 Proxy 白名單。
 
 ---
 

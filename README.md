@@ -203,8 +203,9 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(Cache: $0.075)* | **~3.75M** *(10M+ w/ cache)* | Fast 1M-context agent workhorse |
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(Cache: $0.15)* | **~1.85M** *(5M+ w/ cache)* | Complex refactors & debugging |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(promo until 2026-12-31; $1.50/$7.50 after)* | **~7.5M** *(~3.75M in 2027)* | Half-price promo window |
+| *(opt: `--set-model`)* | `zai-org/glm-5.2-maas` | **$1.40 / $4.40** *(Cache: $0.14)* | **~5.2M** *(15M+ w/ cache)* | 1M-context open agent & coding |
 
-For another frontier-tier `global` open MaaS option on `/endpoints/openapi`, check **`zai-org/glm-5.2-maas`** ($1.40 / $4.40 per 1M, 1M context) or browse the [official Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing). To use any other [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, verify its supported region (`global` vs regional), then call it directly or add it to the proxy via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model alias=publisher/model-id`.
+For more models, see the [official Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing). To use any other [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, verify its supported region (`global` vs regional), then call it directly or add it to the proxy via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model glm-5.2=zai-org/glm-5.2-maas`.
 
 ---
 
