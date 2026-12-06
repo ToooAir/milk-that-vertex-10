@@ -129,10 +129,16 @@ A single-file **FastAPI + `httpx`** streaming proxy (~80 MB image, 256 MiB RAM, 
 3. **Model allowlist + `n=1` guardrail + short aliases**: Locks calls to allowlisted models (`STRICT_MODELS=true`), blocks `n > 1`, and maps `deepseek-v4.1-flash` to `deepseek-ai/deepseek-v4.1-flash-1017-maas`.
 4. **Org-policy safe**: Uses Cloud Run Metadata Server OAuth tokens instead of SA-bound API keys.
 
-```text
-[Bearer-only Client]                [Cloud Run (Always Free)]              [Vertex AI Global]
-Cursor / CLI / App  ──(Bearer sk)──> FastAPI Micro-Proxy ──(IAM Metadata)──> DeepSeek V4.1 Flash
-                    <──(SSE Stream)─ (Allowlist + /models) <──(OpenAI JSON)─ Gemini 4 Hydrogen / Neon
+```mermaid
+flowchart LR
+    C["Bearer-only Client (Cursor / App)"]
+    P["Cloud Run Proxy (Always Free)"]
+    V["Vertex AI Global (DeepSeek / Gemini)"]
+
+    C -- "Bearer sk-..." --> P
+    P -- "IAM Metadata OAuth" --> V
+    V -. "SSE Stream" .-> P
+    P -. "SSE Stream" .-> C
 ```
 
 ---

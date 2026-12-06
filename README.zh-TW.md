@@ -129,10 +129,16 @@ curl -X POST \
 3. **模型白名單＋`n=1` 防呆＋短別名**：預設 `STRICT_MODELS=true`、擋掉 `n > 1`，並自動把 `deepseek-v4.1-flash` 展開為 `deepseek-ai/deepseek-v4.1-flash-1017-maas`。
 4. **相容組織政策**：使用 Cloud Run Metadata Server OAuth Token，不受 SA-bound API Key 停用政策限制。
 
-```text
-[純 Bearer 客戶端]                   [Cloud Run (Always Free)]              [Vertex AI Global]
-Cursor / CLI / App ──(Bearer sk)──> FastAPI 輕量代理   ──(IAM Metadata)──> DeepSeek V4.1 Flash
-                   <──(SSE 串流)─── (白名單 + /models) <──(OpenAI JSON)─── Gemini 4 Hydrogen / Neon
+```mermaid
+flowchart LR
+    C["純 Bearer 客戶端（Cursor / App）"]
+    P["Cloud Run 輕量代理（Always Free）"]
+    V["Vertex AI Global（DeepSeek / Gemini）"]
+
+    C -- "Bearer sk-..." --> P
+    P -- "IAM Metadata OAuth" --> V
+    V -. "SSE 串流" .-> P
+    P -. "SSE 串流" .-> C
 ```
 
 ---
