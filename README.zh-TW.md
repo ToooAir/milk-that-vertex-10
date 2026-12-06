@@ -68,7 +68,7 @@ curl -N -X POST \
     "messages": [{"role": "user", "content": "用一句繁體中文解釋 Hello World。"}]
   }'
 ```
-*（務必保留 `projects/.../locations/global/`，省略會導向 `europe-west1` 並回 `404`；同一把 `AQ...` Key 也支援 `?key=` 與 `:generateContent`。）*
+*（請使用 `aiplatform.googleapis.com` 並保留 `projects/.../locations/global/`——省略路徑或加 `us-central1-` 前綴會回 `404`，而 `generativelanguage.googleapis.com` 是 AI Studio、不會扣 Vertex $10 額度。改打 Gemini 只需在同一網址把 `model` 換成 `google/gemini-4-hydrogen` 等 global 模型；同一把 Key 也支援 `?key=` 與 `:generateContent`。）*
 
 **用 OpenAI Python SDK（或支援自訂 Header 的 Coding Agent）：**
 ```python
@@ -81,7 +81,7 @@ client = OpenAI(
 )
 
 resp = client.chat.completions.create(
-    model="deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    model="deepseek-ai/deepseek-v4.1-flash-1017-maas",  # 或換成 "google/gemini-4-hydrogen"
     messages=[{"role": "user", "content": "用一句繁體中文解釋 Hello World。"}],
 )
 print(resp.choices[0].message.content)

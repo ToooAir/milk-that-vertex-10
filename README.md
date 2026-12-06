@@ -68,7 +68,7 @@ curl -N -X POST \
     "messages": [{"role": "user", "content": "Explain Hello World in one sentence."}]
   }'
 ```
-*(Always keep `projects/.../locations/global/` — omitting it routes to `europe-west1` and returns `404`. `?key=` and `:generateContent` also work with the same `AQ...` key.)*
+*(Keep `aiplatform.googleapis.com` + `projects/.../locations/global/` — omitting it or adding a regional prefix like `us-central1-` returns `404`, and `generativelanguage.googleapis.com` is AI Studio, which does not spend Vertex credits. To call Gemini, just swap `"model"` to e.g. `google/gemini-4-hydrogen` on the same URL and key; `?key=` and `:generateContent` also work.)*
 
 **With the OpenAI Python SDK (or custom-header Coding Agents):**
 ```python
@@ -81,7 +81,7 @@ client = OpenAI(
 )
 
 resp = client.chat.completions.create(
-    model="deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    model="deepseek-ai/deepseek-v4.1-flash-1017-maas",  # or "google/gemini-4-hydrogen"
     messages=[{"role": "user", "content": "Explain Hello World in one sentence."}],
 )
 print(resp.choices[0].message.content)
