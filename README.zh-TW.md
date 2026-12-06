@@ -23,7 +23,96 @@ Cursor / OpenCode    <──(SSE 串流透傳)───  (無本機靜態金鑰)
 **核心特色**：
 - **極致輕量零負擔**：單檔 FastAPI + `httpx`（壓縮映像檔約 80 MB、256 MiB RAM、約 1～2 秒極速冷啟動、無資料庫依賴）。
 - **透明串流轉發**：完整保留推理模型的 `reasoning_content`、`tools` 與 Vertex 原生參數。
-- **補齊原生端點痛點**：自動補上 Coding Agent 連線檢查必備的 `GET /v1/models`（防 404），並內建短別名自動展開 `publisher/` 前綴（防 400）。
+- **補齊原生端點痛點**：將標準 `Authorization: Bearer` 轉為 GCP IAM 驗證、補上 Coding Agent 連線檢查必備的 `GET /v1/models`（原生回 404）、提供 `STRICT_MODELS` 模型白名單與 `n=1` 防呆，並內建短別名自動展開 `publisher/` 前綴。
+
+---
+
+## 你真的需要這個 Proxy 嗎？（免部署直連 `deepseek-v4.1-flash-1017-maas` 教學）
+
+**先講大實話**：如果你用的工具**支援自訂 HTTP Header**（例如 OpenAI Python/JS SDK、Cline、Roo Code、OpenCode 或 `curl`），而且你的 GCP 個人帳號沒有被組織政策禁止建立 SA-bound API Key，其實**完全不用架 Cloud Run，就能直接用靜態 Key 呼叫 Vertex AI（包含 Gemini 4 與 `deepseek-v4.1-flash-1017-maas`）**。
+
+**只有在你需要以下 4 件事之一時，才需要部署本專案：**
+1. **不支援自訂 Header、只能送 `Authorization: Bearer` 的工具**（例如 Cursor 的 Override OpenAI Base URL，或只給 `Base URL` + `API Key` 兩格的第三方 App／CLI —— 實測將 `AQ...` Key 放進 `Authorization: Bearer` 會直接回 `401`）。
+2. **依賴 `GET /v1/models` 自動拉清單的工具**（Vertex AI 原生 `/endpoints/openapi/models` 會直接回 HTML `404`）。
+3. **需要模型白名單（`STRICT_MODELS=true`）、`n=1` 防呆與短別名**（SA-bound `AQ...` Key 外洩後可呼叫專案內*所有*已啟用的高價模型，也擋不住 `n > 1` 倍數請求）。
+4. **企業／組織 GCP 帳號**：組織層預設鎖住 `iam.managed.disableServiceAccountApiKeyCreation`，無法建立綁定 SA 的 API Key。
+
+### 免 Proxy 直連做法：用 SA-bound API Key 呼叫 `deepseek-v4.1-flash-1017-maas`
+
+> [!NOTE]
+> 一般的 GCP API Key（未綁 `--service-account` 的 `AIzaSy...`）打 Vertex AI 會**全部回 `401`**（`API keys are not supported by this API`）。必須綁定 Service Account，產生的才會是 Vertex AI 接受的 `AQ...` 授權金鑰。
+
+#### 1. 到 Model Garden 啟用模型（只需做一次）
+打開 [**Vertex AI → Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden)，搜尋 `deepseek-v4.1-flash-1017-maas` 並點擊 **Enable**。
+
+#### 2. 建立最小權限 Service Account 並產出 `AQ...` API Key
+```bash
+export PROJECT_ID="你的_GCP_PROJECT_ID"
+export SA_NAME="vertex-predict-sa"
+export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+# 啟用必要 API
+gcloud services enable aiplatform.googleapis.com iam.googleapis.com apikeys.googleapis.com \
+  --project="${PROJECT_ID}"
+
+# 建立僅限推論的自訂 IAM 角色（無法開 GPU 訓練或部署節點）
+gcloud iam roles create vertexPredictOnly --project="${PROJECT_ID}" \
+  --title="Vertex AI Predict Only" \
+  --permissions="aiplatform.endpoints.predict" \
+  --stage=GA
+
+# 建立 Service Account 並只綁定推論角色
+gcloud iam service-accounts create "${SA_NAME}" --project="${PROJECT_ID}"
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="projects/${PROJECT_ID}/roles/vertexPredictOnly"
+
+# 產出綁定該 SA 的 Vertex AI API Key（會得到一把 AQ... 開頭的金鑰）
+gcloud services api-keys create \
+  --project="${PROJECT_ID}" \
+  --display-name="vertex-direct-key" \
+  --service-account="${SA_EMAIL}" \
+  --api-target="service=aiplatform.googleapis.com"
+```
+從輸出複製 `keyString`（`AQ...`）；忘記時可用 `gcloud services api-keys get-key-string <KEY_NAME> --project="${PROJECT_ID}"` 查回。
+
+#### 3. 呼叫 `deepseek-ai/deepseek-v4.1-flash-1017-maas`
+
+**用 `curl`（OpenAI 相容端點）：**
+```bash
+export VERTEX_API_KEY="AQ.你的SA綁定金鑰"
+
+curl -N -X POST \
+  "https://aiplatform.googleapis.com/v1/projects/${PROJECT_ID}/locations/global/endpoints/openapi/chat/completions" \
+  -H "x-goog-api-key: ${VERTEX_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    "stream": true,
+    "messages": [{"role": "user", "content": "用一句繁體中文解釋 Hello World。"}]
+  }'
+```
+*（小提醒：同一把 `AQ...` Key 也支援 `?key=${VERTEX_API_KEY}` 與原生 `:generateContent` 路徑 `projects/${PROJECT_ID}/locations/global/publishers/deepseek-ai/models/deepseek-v4.1-flash-1017-maas:generateContent`；**切勿**省略 `projects/.../locations/global/`，否則會被導向預設區域 `europe-west1` 並回 `404`。）*
+
+**用 OpenAI Python SDK 或支援自訂 Header 的 Coding Agent（Cline / Roo Code / OpenCode）：**
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=f"https://aiplatform.googleapis.com/v1/projects/{PROJECT_ID}/locations/global/endpoints/openapi",
+    api_key="dummy",  # 重要：千萬不要填你的 AQ... Key！
+    default_headers={"x-goog-api-key": "AQ.你的SA綁定金鑰"},
+)
+
+resp = client.chat.completions.create(
+    model="deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    messages=[{"role": "user", "content": "用一句繁體中文解釋 Hello World。"}],
+)
+print(resp.choices[0].message.content)
+```
+
+> [!WARNING]
+> **實測必踩大坑**：在 OpenAI SDK 或 Coding Agent 裡，`API Key` 欄位請填 `"dummy"`，把 `AQ...` 金鑰**只放進自訂 Header `x-goog-api-key`**。若同時把 `AQ...` 塞進 `Authorization: Bearer`，Vertex AI 會直接拒收並回 `401 UNAUTHENTICATED`；反倒是 `Authorization: Bearer dummy` 搭配 `x-goog-api-key: AQ...` 可以正常 `200 OK`。日後想作廢金鑰請執行 `gcloud services api-keys delete <KEY_NAME> --project="${PROJECT_ID}"`。
 
 ---
 

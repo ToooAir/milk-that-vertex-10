@@ -13,9 +13,9 @@
 Got that sweet **$10/month Google Developer Program credit** (or $300 trial credit) sitting in your GCP Billing Account, and want to burn it inside **Cline, Roo Code, Aider, Cursor, or OpenCode**?
 
 Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoint**, *except*:
-1. It demands short-lived **GCP IAM OAuth 2.0 tokens** that expire every hour (no static `sk-...` API key).
+1. It rejects static API keys in `Authorization: Bearer` (`401 UNAUTHENTICATED`), requiring either 1-hour **GCP IAM OAuth 2.0 tokens** or a Service-Account-bound `AQ...` key sent via the non-standard `x-goog-api-key` header.
 2. Downloading a Service Account JSON key to your laptop is a security nightmare.
-3. Its native OpenAI endpoint returns `404` on `GET /v1/models` (breaking Coding Agent connection checks) and throws `400 Malformed publisher model` if you forget the `publisher/` prefix.
+3. Its native OpenAI endpoint returns an HTML `404` on `GET /v1/models` (breaking Coding Agent connection checks), has no model allowlist or `n > 1` guardrails, and throws `400 Malformed publisher model` if you forget the `publisher/` prefix.
 
 **`milk-that-vertex-10`** puts a single-file (~80 MB compressed image, 256 MiB RAM, ~1–2s cold start) **FastAPI + `httpx` transparent streaming proxy** on **Cloud Run's Always Free Tier** — preserving `reasoning_content`, `tools`, and native Vertex payload fields with zero database dependencies:
 
@@ -24,6 +24,95 @@ Vertex AI already provides a native **OpenAI-compatible Chat Completions endpoin
 Cline / Roo / Aider  ──(Static Key)──> FastAPI Micro-Proxy ──(IAM Metadata)──> DeepSeek V4.1 Flash
 Cursor / OpenCode    <──(SSE Stream)── (Zero Local Keys!)  <──(OpenAI JSON)─── Gemini 4 Hydrogen / Neon
 ```
+
+---
+
+## Do You Even Need This Proxy? (Direct SA-Bound API Key Guide for DeepSeek V4.1)
+
+**Be honest with yourself first**: if your client supports custom HTTP headers (e.g., OpenAI Python/JS SDK, Cline, Roo Code, OpenCode, or `curl`) and you are on a personal GCP account without an Organization Policy blocking SA-bound API keys, **you can call Vertex AI — including `deepseek-ai/deepseek-v4.1-flash-1017-maas` — directly with zero Cloud Run deployment**.
+
+**You only need this proxy if you need any of these 4 things:**
+1. **Standard `Authorization: Bearer` clients without custom headers** (e.g., Cursor's Override OpenAI Base URL, or apps that only expose `Base URL` + `API Key` fields — Vertex AI returns `401` if you send an `AQ...` key in `Authorization: Bearer`).
+2. **`GET /v1/models` auto-discovery** (Vertex AI's native `/endpoints/openapi/models` returns an HTML `404`).
+3. **Model allowlisting (`STRICT_MODELS=true`), `n=1` guardrails, and short aliases** (a leaked SA-bound `AQ...` key can invoke *every* enabled model in your project, including expensive flagship models and `n > 1` multipliers).
+4. **Enterprise/Org GCP projects** where `iam.managed.disableServiceAccountApiKeyCreation` prevents creating SA-bound API keys.
+
+### Direct Zero-Proxy Setup: Calling `deepseek-v4.1-flash-1017-maas` via SA-Bound API Key
+
+> [!NOTE]
+> Plain GCP API keys (`AIzaSy...` without `--service-account`) always fail on Vertex AI with `401 API keys are not supported by this API`. You **must** bind the key to a Service Account, which produces an `AQ...` authorization key.
+
+#### 1. Enable the model once in Model Garden
+Open [**Vertex AI → Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden), search for `deepseek-v4.1-flash-1017-maas`, and click **Enable**.
+
+#### 2. Create a prediction-only Service Account & bind an `AQ...` API key
+```bash
+export PROJECT_ID="YOUR_GCP_PROJECT_ID"
+export SA_NAME="vertex-predict-sa"
+export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+# Enable required APIs
+gcloud services enable aiplatform.googleapis.com iam.googleapis.com apikeys.googleapis.com \
+  --project="${PROJECT_ID}"
+
+# Create a least-privilege custom role (prediction only — no GPU jobs / endpoint deploys)
+gcloud iam roles create vertexPredictOnly --project="${PROJECT_ID}" \
+  --title="Vertex AI Predict Only" \
+  --permissions="aiplatform.endpoints.predict" \
+  --stage=GA
+
+# Create Service Account and bind ONLY the prediction role
+gcloud iam service-accounts create "${SA_NAME}" --project="${PROJECT_ID}"
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="projects/${PROJECT_ID}/roles/vertexPredictOnly"
+
+# Create the SA-bound Vertex AI API key (produces an AQ... key)
+gcloud services api-keys create \
+  --project="${PROJECT_ID}" \
+  --display-name="vertex-direct-key" \
+  --service-account="${SA_EMAIL}" \
+  --api-target="service=aiplatform.googleapis.com"
+```
+Copy the `keyString` (`AQ...`) from the output (or retrieve it later via `gcloud services api-keys get-key-string <KEY_NAME> --project="${PROJECT_ID}"`).
+
+#### 3. Call `deepseek-ai/deepseek-v4.1-flash-1017-maas`
+
+**With `curl` (OpenAI-compatible endpoint):**
+```bash
+export VERTEX_API_KEY="AQ.your-sa-bound-key"
+
+curl -N -X POST \
+  "https://aiplatform.googleapis.com/v1/projects/${PROJECT_ID}/locations/global/endpoints/openapi/chat/completions" \
+  -H "x-goog-api-key: ${VERTEX_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    "stream": true,
+    "messages": [{"role": "user", "content": "Explain Hello World in one sentence."}]
+  }'
+```
+*(Tip: `?key=${VERTEX_API_KEY}` and the native `:generateContent` path `projects/${PROJECT_ID}/locations/global/publishers/deepseek-ai/models/deepseek-v4.1-flash-1017-maas:generateContent` also work with the same `AQ...` key — do **not** use the project-less URL without `locations/global`, which defaults to `europe-west1` and returns `404`.)*
+
+**With the OpenAI Python SDK or Custom-Header Coding Agents (Cline / Roo Code / OpenCode):**
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url=f"https://aiplatform.googleapis.com/v1/projects/{PROJECT_ID}/locations/global/endpoints/openapi",
+    api_key="dummy",  # IMPORTANT: must NOT be your AQ... key!
+    default_headers={"x-goog-api-key": "AQ.your-sa-bound-key"},
+)
+
+resp = client.chat.completions.create(
+    model="deepseek-ai/deepseek-v4.1-flash-1017-maas",
+    messages=[{"role": "user", "content": "Explain Hello World in one sentence."}],
+)
+print(resp.choices[0].message.content)
+```
+
+> [!WARNING]
+> **Critical quirk**: In OpenAI SDKs / Coding Agents, set `API Key` to `"dummy"` and pass your `AQ...` key **only** in the `x-goog-api-key` custom header. Sending `Authorization: Bearer AQ...` causes Vertex AI to reject the request with `401 UNAUTHENTICATED`, whereas `Authorization: Bearer dummy` + `x-goog-api-key: AQ...` succeeds (`200 OK`). Delete the key anytime via `gcloud services api-keys delete <KEY_NAME> --project="${PROJECT_ID}"`.
 
 ---
 
