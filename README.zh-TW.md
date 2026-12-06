@@ -199,12 +199,23 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 | Proxy 短名稱 | Vertex AI 模型 ID | Global 定價（In / Out 每 1M） | $10 大約可刷總量 | 建議定位 |
 | :--- | :--- | :--- | :--- | :--- |
-| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | 約 **$0.15～$0.30 / $0.60～$1.20** | **約 2,500 萬～4,500 萬** | 日常高頻省錢王 |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | **$0.30 / $1.20** *(快取 $0.006–$0.03)* | **約 2,200 萬** *(含快取 5,000 萬+)* | 日常高頻省錢王 |
 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(快取 $0.075)* | **約 375 萬** *(含快取破千萬)* | 1M Context 高速 Agent 主力 |
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(快取 $0.15)* | **約 185 萬** *(含快取約 500 萬)* | 複雜重構與除錯 |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(優惠至 2026/12/31；之後 $1.50/$7.50)* | **約 750 萬** *(漲回後 375 萬)* | 年底半價優惠款 |
 
-想幫 Proxy 加入其他 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) 模型：先在 Model Garden 按一次 **Enable**，再執行 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model 別名=publisher/model-id`（批次設定見 `./deploy.sh --help`）。
+### 其他熱門 Partner MaaS 選手比較（[官方價目表](https://cloud.google.com/model-garden/partner-models/pricing)）
+
+| Partner 模型（MaaS） | 定價（In / Out 每 1M） | $10 大約可刷總量 | 備註 |
+| :--- | :--- | :--- | :--- |
+| **MiniMax-M2** | **$0.30 / $1.20** *(快取 $0.03)* | **約 2,200 萬** | 與 DeepSeek V4.1 同價位高性價比選手 |
+| **Qwen3-Coder-480B-A35B** | **$0.22 / $1.80** *(快取 $0.022)* | **約 2,000 萬** | 寫程式專用大參數 MoE，輸入單價低 |
+| **Qwen3-Next-80B** *(Instruct / Thinking)* | **$0.15 / $1.20** | **約 3,100 萬** | 極低輸入單價 |
+| **Kimi-K2-Thinking** | **$0.60 / $2.50** *(快取 $0.06)* | **約 1,100 萬** | 長推理與多步工具呼叫強項 |
+| **Llama 4 Scout / Maverick** | **$0.25 / $0.70** · **$0.35 / $1.15** | **約 2,100 萬～3,100 萬** | 輸出單價低 |
+| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | **$0.10 / $0.50** · **$2.00 / $10.00** | **約 6,000 萬** / **約 300 萬** | 走 **Anthropic Messages API**（非 `/endpoints/openapi`） |
+
+想使用其他 OpenAI 相容的 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable**、複製 `publisher/model-id`（並留意支援區域），就能直接用 `AQ...` 呼叫，或透過 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model 別名=publisher/model-id` 加入 Proxy 白名單。
 
 ---
 

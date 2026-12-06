@@ -199,12 +199,23 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 | Proxy Alias | Vertex AI Model ID | Global Price (In / Out per 1M) | ~$10 Token Budget | Best Use Case |
 | :--- | :--- | :--- | :--- | :--- |
-| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | ~$0.15–$0.30 / $0.60–$1.20 | **~25M – 45M tokens** | Daily high-volume coding |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | **$0.30 / $1.20** *(Cache: $0.006–$0.03)* | **~22M** *(50M+ w/ cache)* | Daily high-volume coding |
 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(Cache: $0.075)* | **~3.75M** *(10M+ w/ cache)* | Fast 1M-context agent workhorse |
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(Cache: $0.15)* | **~1.85M** *(5M+ w/ cache)* | Complex refactors & debugging |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(promo until 2026-12-31; $1.50/$7.50 after)* | **~7.5M** *(~3.75M in 2027)* | Half-price promo window |
 
-To add any other [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) model to the proxy: click **Enable** once in Model Garden, then run `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model alias=publisher/model-id` (see `./deploy.sh --help` for bulk options).
+### Other Notable Partner MaaS Models ([Official Rate Card](https://cloud.google.com/model-garden/partner-models/pricing))
+
+| Partner Model (MaaS) | Price (In / Out per 1M) | ~$10 Token Budget | Notes |
+| :--- | :--- | :--- | :--- |
+| **MiniMax-M2** | **$0.30 / $1.20** *(Cache: $0.03)* | **~22M** | Same price tier as DeepSeek V4.1 Flash |
+| **Qwen3-Coder-480B-A35B** | **$0.22 / $1.80** *(Cache: $0.022)* | **~20M** | Large coding MoE with cheap input |
+| **Qwen3-Next-80B** *(Instruct / Thinking)* | **$0.15 / $1.20** | **~31M** | Ultra-low input cost |
+| **Kimi-K2-Thinking** | **$0.60 / $2.50** *(Cache: $0.06)* | **~11M** | Long reasoning & multi-step tool use |
+| **Llama 4 Scout / Maverick** | **$0.25 / $0.70** · **$0.35 / $1.15** | **~21M – 31M** | Low output cost |
+| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | **$0.10 / $0.50** · **$2.00 / $10.00** | **~60M** / **~3M** | Uses **Anthropic Messages API** (not `/endpoints/openapi`) |
+
+To enable any other OpenAI-compatible [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, copy its `publisher/model-id` (and check its supported region), then call it directly or add it to the proxy via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model alias=publisher/model-id`.
 
 ---
 
