@@ -68,14 +68,14 @@ curl -N -X POST \
     "messages": [{"role": "user", "content": "Explain Hello World in one sentence."}]
   }'
 ```
-*(Keep `aiplatform.googleapis.com` + `projects/.../locations/global/` — omitting it or adding a regional prefix like `us-central1-` returns `404`, and `generativelanguage.googleapis.com` is AI Studio, which does not spend Vertex credits. To call Gemini, just swap `"model"` to e.g. `google/gemini-4-hydrogen` on the same URL and key; `?key=` and `:generateContent` also work.)*
+*(Use `aiplatform.googleapis.com` with `projects/.../locations/global/` — regional prefixes like `us-central1-` return `404`, and `generativelanguage.googleapis.com` is AI Studio, which does not spend Vertex credits. To call Gemini, just swap `"model"` to `google/gemini-4-hydrogen` on the same URL and key.)*
 
 **With the OpenAI Python SDK (or custom-header Coding Agents):**
 ```python
 from openai import OpenAI
 
 client = OpenAI(
-    base_url=f"https://aiplatform.googleapis.com/v1/projects/{PROJECT_ID}/locations/global/endpoints/openapi",
+    base_url="https://aiplatform.googleapis.com/v1/projects/YOUR_GCP_PROJECT_ID/locations/global/endpoints/openapi",
     api_key="dummy",  # Do NOT put your AQ... key here!
     default_headers={"x-goog-api-key": "AQ.your-sa-bound-key"},
 )
@@ -150,7 +150,7 @@ cd milk-that-vertex-10
 ./deploy.sh
 ```
 
-### Option B: Local Terminal (`macOS` / `Linux`)
+### Option B: Local Terminal (macOS / Linux)
 ```bash
 gcloud auth login
 ./deploy.sh --project YOUR_GCP_PROJECT_ID

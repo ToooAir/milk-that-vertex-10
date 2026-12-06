@@ -68,14 +68,14 @@ curl -N -X POST \
     "messages": [{"role": "user", "content": "用一句繁體中文解釋 Hello World。"}]
   }'
 ```
-*（請使用 `aiplatform.googleapis.com` 並保留 `projects/.../locations/global/`——省略路徑或加 `us-central1-` 前綴會回 `404`，而 `generativelanguage.googleapis.com` 是 AI Studio、不會扣 Vertex $10 額度。改打 Gemini 只需在同一網址把 `model` 換成 `google/gemini-4-hydrogen` 等 global 模型；同一把 Key 也支援 `?key=` 與 `:generateContent`。）*
+*（務必使用 `aiplatform.googleapis.com` 並保留 `projects/.../locations/global/`——省略路徑或加 `us-central1-` 前綴會回 `404`，而 `generativelanguage.googleapis.com` 是 AI Studio、不會扣 Vertex $10 額度。改打 Gemini 只需在同一網址把 `model` 換成 `google/gemini-4-hydrogen` 等 global 模型。）*
 
 **用 OpenAI Python SDK（或支援自訂 Header 的 Coding Agent）：**
 ```python
 from openai import OpenAI
 
 client = OpenAI(
-    base_url=f"https://aiplatform.googleapis.com/v1/projects/{PROJECT_ID}/locations/global/endpoints/openapi",
+    base_url="https://aiplatform.googleapis.com/v1/projects/你的_GCP_PROJECT_ID/locations/global/endpoints/openapi",
     api_key="dummy",  # 千萬不要填你的 AQ... Key！
     default_headers={"x-goog-api-key": "AQ.你的SA綁定金鑰"},
 )
@@ -130,9 +130,9 @@ curl -X POST \
 4. **相容組織政策**：使用 Cloud Run Metadata Server OAuth Token，不受 SA-bound API Key 停用政策限制。
 
 ```text
-[純 Bearer 客戶端]                 [Cloud Run (Always Free)]              [Vertex AI Global]
-Cursor / CLI / App ──(Bearer sk)──> FastAPI 輕量代理 ──(IAM Metadata)──> DeepSeek V4.1 Flash
-                   <──(SSE 串流)─── (白名單 + /models) <──(OpenAI JSON)── Gemini 4 Hydrogen / Neon
+[純 Bearer 客戶端]                   [Cloud Run (Always Free)]              [Vertex AI Global]
+Cursor / CLI / App ──(Bearer sk)──> FastAPI 輕量代理   ──(IAM Metadata)──> DeepSeek V4.1 Flash
+                   <──(SSE 串流)─── (白名單 + /models) <──(OpenAI JSON)─── Gemini 4 Hydrogen / Neon
 ```
 
 ---
