@@ -195,7 +195,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 ## 預設模型與 $10 每月額度購買力
 
-*（直連 `AQ...` 與 Proxy 皆適用。預估以輸入 : 輸出 ≈ 5 : 1 不含快取試算；命中 Context Cache 可再翻 2～3 倍以上。）*
+*（直連 `AQ...` 與 Proxy 皆適用。價格與現役模型於 2026/12/06 核對；預估以輸入 : 輸出 ≈ 5 : 1 不含快取試算，命中 Context Cache 可再翻 2～3 倍以上。）*
 
 | Proxy 短名稱 | Vertex AI 模型 ID | Global 定價（In / Out 每 1M） | $10 大約可刷總量 | 建議定位 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -204,18 +204,17 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(快取 $0.15)* | **約 185 萬** *(含快取約 500 萬)* | 複雜重構與除錯 |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(優惠至 2026/12/31；之後 $1.50/$7.50)* | **約 750 萬** *(漲回後 375 萬)* | 年底半價優惠款 |
 
-### 其他熱門 Partner MaaS 選手比較（[官方價目表](https://cloud.google.com/model-garden/partner-models/pricing)）
+### 其他現役 MaaS 選手比較（[官方價目表](https://cloud.google.com/model-garden/partner-models/pricing)）
 
-| Partner 模型（MaaS） | 定價（In / Out 每 1M） | $10 大約可刷總量 | 備註 |
-| :--- | :--- | :--- | :--- |
-| **MiniMax-M2** | **$0.30 / $1.20** *(快取 $0.03)* | **約 2,200 萬** | 與 DeepSeek V4.1 同價位高性價比選手 |
-| **Qwen3-Coder-480B-A35B** | **$0.22 / $1.80** *(快取 $0.022)* | **約 2,000 萬** | 寫程式專用大參數 MoE，輸入單價低 |
-| **Qwen3-Next-80B** *(Instruct / Thinking)* | **$0.15 / $1.20** | **約 3,100 萬** | 極低輸入單價 |
-| **Kimi-K2-Thinking** | **$0.60 / $2.50** *(快取 $0.06)* | **約 1,100 萬** | 長推理與多步工具呼叫強項 |
-| **Llama 4 Scout / Maverick** | **$0.25 / $0.70** · **$0.35 / $1.15** | **約 2,100 萬～3,100 萬** | 輸出單價低 |
-| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | **$0.10 / $0.50** · **$2.00 / $10.00** | **約 6,000 萬** / **約 300 萬** | 走 **Anthropic Messages API**（非 `/endpoints/openapi`） |
+| 模型（MaaS） | 端點與區域 | 定價（In / Out 每 1M） | $10 大約可刷總量 | 備註 |
+| :--- | :--- | :--- | :--- | :--- |
+| **gpt-oss 120B** (`openai/gpt-oss-120b-maas`) | `global`（`/endpoints/openapi`） | 約 $0.09 / $0.36 | **約 7,400 萬** | 128K 開源推理 MoE（單價最低） |
+| **Gemma 4 26B A4B** (`google/gemma-4-26b-a4b-it-maas`) | `global`（`/endpoints/openapi`） | 約 $0.15 / $0.60 | **約 4,400 萬** | 262K MoE（3.8B 啟動），支援圖文與思考模式 |
+| **GLM-5.2** (`zai-org/glm-5.2-maas`) | `global`（`/endpoints/openapi`） | **$1.40 / $4.40** *(快取 $0.14)* | **約 520 萬** *(含快取 1,500 萬+)* | 1M Context 長程 Agent／寫程式模型 |
+| **Llama 4 Scout / Maverick** | **僅限 `us-east5`**（`/endpoints/openapi`） | **$0.25 / $0.70** · **$0.35 / $1.15** | **約 2,100 萬～3,100 萬** | 需改區域網址 `us-east5-aiplatform.googleapis.com`（不支援 `global`） |
+| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | `global`（**Anthropic API**） | **$0.10 / $0.50** · **$2.00 / $10.00** | **約 6,000 萬** / **約 300 萬** | 走 Anthropic Messages API（非 `/endpoints/openapi`） |
 
-想使用其他 OpenAI 相容的 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable**、複製 `publisher/model-id`（並留意支援區域），就能直接用 `AQ...` 呼叫，或透過 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model 別名=publisher/model-id` 加入 Proxy 白名單。
+想使用其他現役的 OpenAI 相容 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable**、確認支援區域（`global` 或特定區域；Proxy 預設為 `GCP_LOCATION=global`），即可直接呼叫或透過 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model 別名=publisher/model-id` 加入白名單。*（註：`MiniMax-M2`、`Qwen3-Coder-480B`、`Kimi-K2-Thinking`、`DeepSeek-V3.2` 等舊版開源 MaaS 雖仍出現在歷史價目表，但已於 2026/10/21 下線。）*
 
 ---
 

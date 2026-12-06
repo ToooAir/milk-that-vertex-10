@@ -195,7 +195,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 ## Models & $10 Monthly Credit Purchasing Power
 
-*(Applies to both direct `AQ...` and proxy. Estimates assume ~5:1 input-to-output without caching; cache hits stretch $10 by 2–3x+.)*
+*(Applies to both direct `AQ...` and proxy. Verified 2026-12-06; estimates assume ~5:1 input-to-output without caching, and cache hits stretch $10 by 2–3x+.)*
 
 | Proxy Alias | Vertex AI Model ID | Global Price (In / Out per 1M) | ~$10 Token Budget | Best Use Case |
 | :--- | :--- | :--- | :--- | :--- |
@@ -204,18 +204,17 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(Cache: $0.15)* | **~1.85M** *(5M+ w/ cache)* | Complex refactors & debugging |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(promo until 2026-12-31; $1.50/$7.50 after)* | **~7.5M** *(~3.75M in 2027)* | Half-price promo window |
 
-### Other Notable Partner MaaS Models ([Official Rate Card](https://cloud.google.com/model-garden/partner-models/pricing))
+### Other Active MaaS Models ([Official Rate Card](https://cloud.google.com/model-garden/partner-models/pricing))
 
-| Partner Model (MaaS) | Price (In / Out per 1M) | ~$10 Token Budget | Notes |
-| :--- | :--- | :--- | :--- |
-| **MiniMax-M2** | **$0.30 / $1.20** *(Cache: $0.03)* | **~22M** | Same price tier as DeepSeek V4.1 Flash |
-| **Qwen3-Coder-480B-A35B** | **$0.22 / $1.80** *(Cache: $0.022)* | **~20M** | Large coding MoE with cheap input |
-| **Qwen3-Next-80B** *(Instruct / Thinking)* | **$0.15 / $1.20** | **~31M** | Ultra-low input cost |
-| **Kimi-K2-Thinking** | **$0.60 / $2.50** *(Cache: $0.06)* | **~11M** | Long reasoning & multi-step tool use |
-| **Llama 4 Scout / Maverick** | **$0.25 / $0.70** · **$0.35 / $1.15** | **~21M – 31M** | Low output cost |
-| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | **$0.10 / $0.50** · **$2.00 / $10.00** | **~60M** / **~3M** | Uses **Anthropic Messages API** (not `/endpoints/openapi`) |
+| Model (MaaS) | Endpoint / Region | Price (In / Out per 1M) | ~$10 Token Budget | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **gpt-oss 120B** (`openai/gpt-oss-120b-maas`) | `global` (`/endpoints/openapi`) | ~$0.09 / $0.36 | **~74M** | 128K open reasoning MoE (ultra-cheap) |
+| **Gemma 4 26B A4B** (`google/gemma-4-26b-a4b-it-maas`) | `global` (`/endpoints/openapi`) | ~$0.15 / $0.60 | **~44M** | 262K MoE (3.8B active), text + image + thinking |
+| **GLM-5.2** (`zai-org/glm-5.2-maas`) | `global` (`/endpoints/openapi`) | **$1.40 / $4.40** *(Cache: $0.14)* | **~5.2M** *(15M+ w/ cache)* | 1M-context agent & coding model |
+| **Llama 4 Scout / Maverick** | **`us-east5` only** (`/endpoints/openapi`) | **$0.25 / $0.70** · **$0.35 / $1.15** | **~21M – 31M** | Regional URL (`us-east5-aiplatform.googleapis.com`); not on `global` |
+| **Claude Haiku 5.5 / Sonnet 5.5** *(≤200K)* | `global` (**Anthropic API**) | **$0.10 / $0.50** · **$2.00 / $10.00** | **~60M** / **~3M** | Uses Anthropic Messages API (not `/endpoints/openapi`) |
 
-To enable any other OpenAI-compatible [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, copy its `publisher/model-id` (and check its supported region), then call it directly or add it to the proxy via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model alias=publisher/model-id`.
+To use any other active OpenAI-compatible [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, check its supported location (`global` vs regional — the proxy defaults to `GCP_LOCATION=global`), then call it directly or add it via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model alias=publisher/model-id`. *(Note: older open MaaS endpoints like `MiniMax-M2`, `Qwen3-Coder-480B`, `Kimi-K2-Thinking`, and `DeepSeek-V3.2` were retired on Oct 21, 2026 even if still shown in historical pricing tables.)*
 
 ---
 
