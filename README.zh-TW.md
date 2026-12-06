@@ -90,6 +90,34 @@ print(resp.choices[0].message.content)
 > [!WARNING]
 > **注意**：`API Key` 欄位請填 `"dummy"`，把 `AQ...` **只放進 `x-goog-api-key`**。送出 `Authorization: Bearer AQ...` 會回 `401`，但 `Authorization: Bearer dummy`＋`x-goog-api-key: AQ...` 會正常 `200 OK`。作廢金鑰請執行 `gcloud services api-keys delete <KEY_NAME> --project="${PROJECT_ID}"`。
 
+<details>
+<summary>原生 <code>:generateContent</code> 範例與完整實測矩陣（DeepSeek V4.1 &amp; Gemini 4）</summary>
+
+**原生 `:generateContent` 端點（適合只走 Gemini 原生 REST 格式的服務／SDK）：**
+```bash
+# 用 Gemini 原生格式呼叫 DeepSeek V4.1
+curl -X POST \
+  "https://aiplatform.googleapis.com/v1/projects/${PROJECT_ID}/locations/global/publishers/deepseek-ai/models/deepseek-v4.1-flash-1017-maas:generateContent" \
+  -H "x-goog-api-key: ${VERTEX_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{"contents":[{"role":"user","parts":[{"text":"Reply with OK only."}]}]}'
+```
+*（打 Gemini 模型只需把尾段換成 `publishers/google/models/gemini-4-hydrogen:generateContent`；需要串流則改用 `:streamGenerateContent?alt=sse`。）*
+
+**實測驗證矩陣：**
+
+| 認證 / 金鑰類型 | 端點與 Header 組合 | 實測結果 |
+| :--- | :--- | :--- |
+| 一般 API Key（`AIzaSy...`，未綁 `--service-account`） | 任何 Vertex 端點（`:generateContent` 或 `/endpoints/openapi`） | `401 UNAUTHENTICATED` |
+| 綁定 SA 的 `AQ...` + `x-goog-api-key`（或 `?key=`） | `projects/.../locations/global/endpoints/openapi/chat/completions`（DeepSeek V4.1 & Gemini 4） | `200 OK` |
+| 綁定 SA 的 `AQ...` + `x-goog-api-key`（或 `?key=`） | `projects/.../locations/global/publishers/<deepseek-ai 或 google>/models/...:generateContent` | `200 OK` |
+| 綁定 SA 的 `AQ...` + `x-goog-api-key` + `Authorization: Bearer dummy`（或空字串） | `projects/.../locations/global/endpoints/openapi/chat/completions` | `200 OK` |
+| 綁定 SA 的 `AQ...` + `Authorization: Bearer AQ...`（單獨或與 `x-goog-api-key` 同時送） | `projects/.../locations/global/endpoints/openapi/chat/completions` | `401 UNAUTHENTICATED` |
+| 綁定 SA 的 `AQ...` 但省略 `projects/.../locations/global/`（Express 短網址） | `publishers/<deepseek-ai 或 google>/models/...:generateContent` | `404`（預設導向 `europe-west1`） |
+| 綁定 SA 的 `AQ...` + `x-goog-api-key` | `GET .../endpoints/openapi/models` | HTML `404` |
+
+</details>
+
 ---
 
 ## 這個 Proxy 補上了什麼？（直連做不到的 4 件事）

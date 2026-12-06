@@ -90,6 +90,34 @@ print(resp.choices[0].message.content)
 > [!WARNING]
 > **Watch out**: Put `"dummy"` in `API Key` and put `AQ...` **only** in `x-goog-api-key`. Sending `Authorization: Bearer AQ...` returns `401`, while `Authorization: Bearer dummy` + `x-goog-api-key: AQ...` returns `200 OK`. Revoke anytime with `gcloud services api-keys delete <KEY_NAME> --project="${PROJECT_ID}"`.
 
+<details>
+<summary>Native <code>:generateContent</code> example &amp; empirical auth matrix (tested on DeepSeek V4.1 &amp; Gemini 4)</summary>
+
+**Native `:generateContent` (useful for tools/SDKs that only speak Gemini's REST format):**
+```bash
+# DeepSeek V4.1 via Gemini native format
+curl -X POST \
+  "https://aiplatform.googleapis.com/v1/projects/${PROJECT_ID}/locations/global/publishers/deepseek-ai/models/deepseek-v4.1-flash-1017-maas:generateContent" \
+  -H "x-goog-api-key: ${VERTEX_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{"contents":[{"role":"user","parts":[{"text":"Reply with OK only."}]}]}'
+```
+*(For Gemini models on the same native format, replace the tail with `publishers/google/models/gemini-4-hydrogen:generateContent`; use `:streamGenerateContent?alt=sse` for streaming.)*
+
+**Verified auth & endpoint matrix:**
+
+| Auth / Key Type | Endpoint / Headers | Result |
+| :--- | :--- | :--- |
+| Standard API key (`AIzaSy...`, no `--service-account`) | Any Vertex endpoint (`:generateContent` or `/endpoints/openapi`) | `401 UNAUTHENTICATED` |
+| SA-bound `AQ...` + `x-goog-api-key` (or `?key=`) | `projects/.../locations/global/endpoints/openapi/chat/completions` (DeepSeek V4.1 & Gemini 4) | `200 OK` |
+| SA-bound `AQ...` + `x-goog-api-key` (or `?key=`) | `projects/.../locations/global/publishers/<deepseek-ai or google>/models/...:generateContent` | `200 OK` |
+| SA-bound `AQ...` + `x-goog-api-key` + `Authorization: Bearer dummy` (or empty) | `projects/.../locations/global/endpoints/openapi/chat/completions` | `200 OK` |
+| SA-bound `AQ...` + `Authorization: Bearer AQ...` (alone or alongside `x-goog-api-key`) | `projects/.../locations/global/endpoints/openapi/chat/completions` | `401 UNAUTHENTICATED` |
+| SA-bound `AQ...` without `projects/.../locations/global/` (Express short URL) | `publishers/<deepseek-ai or google>/models/...:generateContent` | `404` (routes to `europe-west1`) |
+| SA-bound `AQ...` + `x-goog-api-key` | `GET .../endpoints/openapi/models` | HTML `404` |
+
+</details>
+
 ---
 
 ## What This Proxy Adds (When Direct Keys Fall Short)
