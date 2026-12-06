@@ -231,8 +231,8 @@ To add any other [**Model Garden**](https://console.cloud.google.com/vertex-ai/m
 - **Covered by $10 Credit ✅**: First-party **Pay-as-you-go MaaS** models billed per token via Vertex AI API (**DeepSeek**, Llama, Claude, Gemini). *(Click **Enable** once in Model Garden for partner models.)*
 - **Excluded ❌**: **Google Cloud Marketplace** subscriptions billed under third-party vendor contracts.
 - **Set Manually in GCP Console** (`deploy.sh` never touches your Billing Account or Quotas):
-  1. **Dual Budgets (Billing → Budgets & alerts)**: **$10 gross** (exclude credits) to track remaining credit + **$1 net** (include credits) to alert before your card is charged.
-  2. **Hard Cap (IAM & Admin → Quotas)**: Budgets only email alerts; lower Vertex AI RPM/TPM quotas for an actual hard stop.
+  1. **Spend Cap Budget (Billing → Budgets & alerts)**: GCP supports native **Spend Caps** on **Vertex AI** and **Cloud Run** (single project + single service, gross spend excluding credits). Setting a **$9–$9.50** spend cap auto-pauses new requests once reached and auto-resets on the 1st of next month *(leave a small buffer for the few-minute telemetry delay)*.
+  2. **Net Alert + Rate Cap (Optional)**: Add a **$1 net** alert (include credits) to notify before any card charge, and lower **Vertex AI RPM/TPM Quotas** (IAM & Admin → Quotas) to guard against tight-loop bursts during the telemetry window.
 
 > [!WARNING]
 > **Disclaimer**: Google Cloud may change promotional credit terms, Free Tier limits, or Model Garden SKU eligibility at any time. Run a small test first and verify the *Credits* deduction under **Billing → Reports**.

@@ -231,8 +231,8 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 - **適用 $10 抵用金 ✅**：Vertex AI 第一方 **Pay-as-you-go MaaS** 模型（**DeepSeek**、Llama、Claude、Gemini）。*（第三方 MaaS 首次使用前請先到 Model Garden 按 **Enable**。）*
 - **不適用 ❌**：需透過 **Google Cloud Marketplace** 訂閱外部廠商授權的第三方計費項目。
 - **建議在 GCP Console 手動設定**（`deploy.sh` 不會更動帳單帳戶與配額）：
-  1. **雙軌預算告警（Billing → Budgets & alerts）**：**$10 原價**（不含抵用金）追蹤餘額 ＋ **$1 實付**（含抵用金）在開始刷卡前立刻通知。
-  2. **硬性上限（IAM & Admin → Quotas）**：預算只會寄信不會斷電；需硬封頂請調降 Vertex AI 的 RPM / TPM 配額。
+  1. **原生支出上限（Billing → 預算和提醒）**：GCP 現已支援針對 **Vertex AI** 與 **Cloud Run** 設定原生 **Spend Cap（支出上限）**（限單一專案＋單一服務、以不含抵免額的原價計算）。設為 **$9～$9.50** 達標會自動暫停新請求，並於次月 1 號自動恢復*（計費遙測有數分鐘延遲，建議比 $10 略低留緩衝）*。
+  2. **實付告警＋速率上限（選配）**：可再加一條 **$1 實付告警**（含抵免額）在刷卡前通知，並於 **IAM 與管理 → 配額** 調降 Vertex AI 的 RPM／TPM，防止程式迴圈在延遲視窗內爆衝。
 
 > [!WARNING]
 > **免責提醒**：Google 隨時可能調整促銷抵用條款、Free Tier 額度或 Model Garden SKU 分類。建議先跑極小額測試，到 **Billing → Reports** 確認 Credits 有正常扣抵。
