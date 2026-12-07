@@ -122,7 +122,7 @@ curl -X POST \
 
 ## What This Proxy Adds (When Direct Keys Fall Short)
 
-A single-file **FastAPI + `httpx`** streaming proxy (~80 MB image, 256 MiB RAM, Cloud Run Always Free Tier) with full passthrough of `reasoning_content` & `tools`:
+A single-file **Rust (`axum` + `reqwest`)** static streaming proxy (**2.4 MB** compressed / 5 MB unpacked `distroless/static` image, **~0.2 s** cold start, 256 MiB RAM, Cloud Run Always Free Tier) with full passthrough of `reasoning_content` & `tools`:
 
 1. **Standard `Authorization: Bearer sk-...`**: Works with Cursor and any client/plugin without custom headers.
 2. **`GET /v1/models`**: Vertex AI's native `/endpoints/openapi/models` returns HTML `404`; this proxy serves your active list.
@@ -146,15 +146,15 @@ flowchart LR
 
 Tested on `deepseek-ai/deepseek-v4.1-flash-1017-maas` (`global`, `temperature=0.0`, Cloud Run proxy in `us-central1`). Single-client snapshot for directional comparison; actual numbers vary by region and backend load.
 
-| Access Path | Short Output (~380 tok, warm `n=3`) | Long Output (3,072 tok, warm `n=2`) | Thinking Mode (`reasoning_content`) |
+| Access Path | Short Output (~380 tok, warm) | Long Output (3,072 tok, warm `n=2`) | Thinking Mode (`reasoning_content`) |
 | :--- | :--- | :--- | :--- |
-| **1. Cloud Run Proxy** (`us-central1`) | TTFT **0.57 s** *(cold: 7.2 s)* · **125 tok/s** · 3.56 s | TTFT **0.57 s** · **188 tok/s** · 16.9 s | **156–164 tok/s** · Full `reasoning_content` streamed |
+| **1. Cloud Run Proxy (Rust, `us-central1`)** | TTFT **0.52 s** *(container cold start: **0.21 s**)* · **186–218 tok/s** · 2.34 s | TTFT **0.48 s** · **168 tok/s** · 18.7 s | **105–140 tok/s** (6.8K tok) · Full `reasoning_content` streamed |
 | **2. Direct OpenAI** (`/endpoints/openapi`) | TTFT **0.61 s** · **130 tok/s** · 3.58 s | TTFT **0.57 s** · **208 tok/s** · 15.5 s | **149–153 tok/s** · Full `reasoning_content` streamed |
 | **3. Direct Native** (`:streamGenerateContent`) | TTFT **0.70 s** · **191 tok/s** · **2.72 s** | TTFT **0.89 s** · **237 tok/s** · **13.9 s** | **134–161 E2E tok/s** · Runs & returns final answer, but **thoughts stripped (blank wait)** |
 
-*Metrics show warm mean TTFT, generation throughput (Gen TPS), and total E2E latency.*
+*Metrics show warm steady-state TTFT, generation throughput (Gen TPS), and total E2E latency. Decode throughput varies with Vertex AI backend load across runs; Rust proxy metrics reflect the current static binary (replacing the earlier Python proxy's ~5.5–6.0 s cold start).*
 
-- **Cloud Run Proxy overhead is near-zero once warm**: Warm TTFT matches Direct OpenAI (~0.57 s vs ~0.61 s) with ~0–10% difference on sustained 3K-token streams. The only real penalty is scaling from `min-instances=0` (**~6 s cold start** on the first request after idle).
+- **Rust Proxy eliminates the cold-start penalty**: Rewriting to a 2.4 MB `distroless/static` Rust binary cut Cloud Run container cold start from **~5.5–6.0 s → 0.21 s (~26x faster)**, while warm TTFT (**0.48–0.52 s**) matches or beats Direct OpenAI (~0.57–0.61 s) with ~1.5 ms proxy overhead.
 - **Direct Native is fastest for non-thinking text**: ~15–45% higher decode throughput (~191–237 tok/s) despite slightly higher TTFT — useful if your app already speaks Gemini's REST format.
 - **Prefer `/endpoints/openapi` (Direct or Proxy) for DeepSeek Thinking**: On `:streamGenerateContent?alt=sse`, Gemini's `thinkingConfig` *does* enable DeepSeek thinking and returns the final answer, but even with `includeThoughts: true` Vertex strips reasoning tokens into empty `{"content": {}}` SSE chunks — leaving users staring at a blank wait while still billing all thinking tokens (and losing Native's speed lead). On OpenAI-compatible endpoints, enable thinking with `"thinking": {"type": "enabled"}`, `"reasoning_effort": "low"|"medium"|"high"`, or `"chat_template_kwargs": {"thinking": true}` (`enable_thinking` is ignored), and set `max_tokens >= 8192` if using default effort.
 
@@ -235,12 +235,12 @@ For more models, see the [official Partner Models Pricing](https://cloud.google.
 
 | GCP Service | Always Free Monthly Allowance | How `deploy.sh` Stays at $0.00 |
 | :--- | :--- | :--- |
-| **Cloud Run** | **180,000 vCPU-sec**, **360,000 GiB-sec**, **2M requests** *(Request-based)* | `--cpu-throttling` + `--min-instances=0` + `256Mi` RAM + `exec uvicorn` (PID 1 instant exit). |
+| **Cloud Run** | **180,000 vCPU-sec**, **360,000 GiB-sec**, **2M requests** *(Request-based)* | `--cpu-throttling` + `--min-instances=0` + `256Mi` RAM + static Rust PID 1 binary (~0.21 s cold start, instant SIGTERM exit). |
 | **Network Egress** | **1 GiB/month** from **North America** *(excl. China/Australia)* | Defaults to `us-central1` (Tier 1 compute + NA free egress). |
 | **Cloud Storage** | **5 GB-months** Standard in **`us-central1`, `us-west1`, `us-east1` ONLY** | Keeps the auto-created `run-sources-*` deploy bucket inside `us-central1`. |
-| **Artifact Registry** | **0.5 GB** total *(Container Scanning disabled)* | ~80 MB compressed image + auto cleanup keeping only the **latest 2 versions**. |
+| **Artifact Registry** | **0.5 GB** total *(Container Scanning disabled)* | **2.4 MB** compressed static image + auto cleanup keeping only the **latest 2 versions**. |
 | **Secret Manager** | **6 active versions**, **10,000 read ops** | 1 secret (`vertex-proxy-key`), read on cold start; `--rotate-key` auto-destroys older versions. |
-| **Cloud Build / Logging** | **2,500 build-min** / **50 GiB logs** | <1 min build (0 min for `--set-model` / `--update-env-only`), minimal logs. |
+| **Cloud Build / Logging** | **2,500 build-min** / **50 GiB logs** | ~3–4 min initial Rust build (**0 min** for `--set-model` / `--update-env-only` / `--rotate-key`), minimal logs. |
 
 ---
 
@@ -261,7 +261,7 @@ For more models, see the [official Partner Models Pricing](https://cloud.google.
 
 ## Security & Operational Notes (Proxy)
 
-- **Hardened Defaults**: Prediction-only custom IAM role (`aiplatform.endpoints.predict`), `STRICT_MODELS=true`, `--max-instances=1` / `--concurrency=20`, `MAX_COMPLETION_N=1`, `8 MiB` max body, `/docs` disabled, digest-pinned base image + SHA-256 hashed 0-CVE deps, and 3-file `.gcloudignore`.
+- **Hardened Defaults**: Prediction-only custom IAM role (`aiplatform.endpoints.predict`), `STRICT_MODELS=true`, `--max-instances=1` / `--concurrency=20`, `MAX_COMPLETION_N=1`, `8 MiB` max body, digest-pinned `distroless/static:nonroot` image + locked `Cargo.lock` (`rustls`, zero OpenSSL / zero shell), and strict allowlist `.gcloudignore`.
 - **Public URL**: Keep your `*.run.app` URL private (unauthenticated `401` hits still count toward the 2M/month Free Tier), or disable public access and tunnel via `gcloud run services proxy`.
 - **Keep Free Tier Intact**: If editing in GCP Console later, keep `min-instances=0`, Request-based billing (`--cpu-throttling`), and Artifact Registry Container Scanning disabled.
 

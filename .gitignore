@@ -1,8 +1,5 @@
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
+# Rust
+/target/
 
 # Secrets & local configs (NEVER commit keys!)
 .env

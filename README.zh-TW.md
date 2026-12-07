@@ -122,7 +122,7 @@ curl -X POST \
 
 ## 這個 Proxy 補上了什麼？（直連做不到的 4 件事）
 
-單檔 **FastAPI + `httpx`** 串流代理（壓縮映像檔約 80 MB、256 MiB RAM、Cloud Run Always Free 零費用，完整透傳 `reasoning_content` 與 `tools`）：
+單檔 **Rust（`axum` + `reqwest`）** 靜態串流代理（壓縮映像檔僅 **2.4 MB**／展開 5 MB `distroless/static`、冷啟動約 **0.2 秒**、256 MiB RAM、Cloud Run Always Free 零費用，完整透傳 `reasoning_content` 與 `tools`）：
 
 1. **標準 `Authorization: Bearer sk-...`**：支援 Cursor 及任何沒有自訂 Header 的 App／外掛。
 2. **補齊 `GET /v1/models`**：Vertex 原生 `/endpoints/openapi/models` 會回 HTML `404`，此代理提供完整模型清單。
@@ -146,15 +146,15 @@ flowchart LR
 
 以 `deepseek-ai/deepseek-v4.1-flash-1017-maas`（`global`、`temperature=0.0`，Cloud Run 位於 `us-central1`）進行單點實測。實際速度會受所在地區與後端負載影響，僅供趨勢參考。
 
-| 呼叫路徑 | 短輸出（~380 tok，暖機 `n=3`） | 長輸出（3,072 tok，暖機 `n=2`） | Thinking 思考模式（`reasoning_content`） |
+| 呼叫路徑 | 短輸出（~380 tok，暖機） | 長輸出（3,072 tok，暖機 `n=2`） | Thinking 思考模式（`reasoning_content`） |
 | :--- | :--- | :--- | :--- |
-| **1. 自架 Cloud Run Proxy**（`us-central1`） | TTFT **0.57 s** *（冷啟動 7.2 s）* · **125 tok/s** · 3.56 s | TTFT **0.57 s** · **188 tok/s** · 16.9 s | **156–164 tok/s** · 完整透傳思考串流 |
+| **1. 自架 Cloud Run Proxy（Rust，`us-central1`）** | TTFT **0.52 s** *（容器冷啟動 **0.21 s**）* · **186–218 tok/s** · 2.34 s | TTFT **0.48 s** · **168 tok/s** · 18.7 s | **105–140 tok/s**（6.8K tok）· 完整透傳思考串流 |
 | **2. 直連 OpenAI 相容**（`/endpoints/openapi`） | TTFT **0.61 s** · **130 tok/s** · 3.58 s | TTFT **0.57 s** · **208 tok/s** · 15.5 s | **149–153 tok/s** · 完整透傳思考串流 |
 | **3. 直連原生**（`:streamGenerateContent`） | TTFT **0.70 s** · **191 tok/s** · **2.72 s** | TTFT **0.89 s** · **237 tok/s** · **13.9 s** | **134–161 E2E tok/s** · 可思考並回最終答案，但**思考文字被剝除（期間空白乾等）** |
 
-*數值為暖機平均 TTFT（首字延遲）、Gen TPS（純生成吞吐）與 Total E2E（端到端總耗時）。*
+*數值為暖機穩態 TTFT（首字延遲）、Gen TPS（純生成吞吐）與 Total E2E（端到端總耗時）。解碼速度會隨 Vertex AI 後端負載波動；Proxy 數據已更新為現行 Rust 靜態二進位版（取代先前 Python 版約 5.5–6.0 秒的冷啟動）。*
 
-- **Cloud Run Proxy 暖機後幾乎零額外延遲**：暖機 TTFT 與直連 OpenAI 幾乎打平（~0.57 s vs ~0.61 s），3K 長串流吞吐差距在 ~0–10% 內；真正代價僅是 `min-instances=0` 閒置後首次喚醒的**冷啟動約 +6 秒**。
+- **Rust 版幾乎消滅了冷啟動痛點**：改寫為 2.4 MB 的 `distroless/static` Rust 靜態執行檔後，Cloud Run 純容器冷啟動從 **~5.5–6.0 秒驟降至 0.21 秒（快 ~26 倍）**；暖機後代理層開銷僅 ~1.5 ms，TTFT（**0.48–0.52 s**）甚至略優於直連 OpenAI（~0.57–0.61 s）。
 - **非思考純文字以原生端點最快**：雖首字略慢，但解碼吞吐穩定領先約 15–45%（~191–237 tok/s），適合自寫腳本且不依賴 OpenAI SDK 的情境。
 - **要開 DeepSeek Thinking 建議走 OpenAI 相容端點（直連或 Proxy）**：實測原生 `:streamGenerateContent?alt=sse` 傳 Gemini 的 `thinkingConfig` **確實能觸發思考並回傳最終答案**，但即使設了 `includeThoughts: true`，思考文字仍會被剝成空的 `{"content": {}}` SSE chunk——使用者在思考期間只能乾等空白畫面，token 照常計費且原生速度優勢消失。在 OpenAI 相容端點請用 `"thinking": {"type": "enabled"}`、`"reasoning_effort": "low"|"medium"|"high"` 或 `"chat_template_kwargs": {"thinking": true}`（`enable_thinking` 無效），預設強度建議 `max_tokens >= 8192` 以免思考吃滿上限。
 
@@ -235,12 +235,12 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 | GCP 服務 | 每月 Always Free 免費額度 | `deploy.sh` 如何鎖死 $0.00 |
 | :--- | :--- | :--- |
-| **Cloud Run** | **18 萬 vCPU-秒**、**36 萬 GiB-秒**、**200 萬次請求**（Request-based） | `--cpu-throttling` ＋ `--min-instances=0` ＋ `256Mi` RAM ＋ `exec uvicorn`（PID 1 瞬間退出）。 |
+| **Cloud Run** | **18 萬 vCPU-秒**、**36 萬 GiB-秒**、**200 萬次請求**（Request-based） | `--cpu-throttling` ＋ `--min-instances=0` ＋ `256Mi` RAM ＋ Rust 靜態 PID 1 執行檔（~0.21 s 冷啟動、SIGTERM 瞬間退出）。 |
 | **網路傳出 (Egress)** | **1 GiB** 免費傳出（**限北美區域**，不含中國／澳洲） | 預設 `us-central1`（享 Tier 1 費率與北美免費傳出）。 |
 | **Cloud Storage** | **5 GB** Standard（**僅限 `us-central1` / `us-west1` / `us-east1`**） | 讓部署產生的 `run-sources-*` 暫存 Bucket 留在 `us-central1`。 |
-| **Artifact Registry** | **0.5 GB** 總空間（勿開付費 Container Scanning） | 約 80 MB 壓縮映像檔＋自動清理**僅保留最新 2 版**。 |
+| **Artifact Registry** | **0.5 GB** 總空間（勿開付費 Container Scanning） | 僅 **2.4 MB** 壓縮靜態映像檔＋自動清理**僅保留最新 2 版**。 |
 | **Secret Manager** | **6 個有效版本**、**10,000 次讀取** | 1 個 Secret（`vertex-proxy-key`），冷啟動讀取；`--rotate-key` 自動銷毀舊版。 |
-| **Cloud Build / Logging** | **2,500 分鐘建置**／**50 GiB 日誌** | 建置不到 1 分鐘（`--set-model` / `--update-env-only` 0 分鐘），精簡日誌。 |
+| **Cloud Build / Logging** | **2,500 分鐘建置**／**50 GiB 日誌** | 初次 Rust 建置約 3～4 分鐘（`--set-model` / `--update-env-only` / `--rotate-key` 皆為 **0 分鐘**），精簡日誌。 |
 
 ---
 
@@ -261,7 +261,7 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 ## 安全與維運備忘（Proxy）
 
-- **預設安全強化**：僅限推論的自訂 IAM 角色（`aiplatform.endpoints.predict`）、`STRICT_MODELS=true`、`--max-instances=1` / `--concurrency=20`、`MAX_COMPLETION_N=1`、`8 MiB` 請求上限、關閉 `/docs`、釘死基底映像 Digest ＋ 0-CVE SHA-256 套件雜湊，以及 3 檔 `.gcloudignore`。
+- **預設安全強化**：僅限推論的自訂 IAM 角色（`aiplatform.endpoints.predict`）、`STRICT_MODELS=true`、`--max-instances=1` / `--concurrency=20`、`MAX_COMPLETION_N=1`、`8 MiB` 請求上限、釘死 `distroless/static:nonroot` 基底映像 Digest ＋ 鎖定 `Cargo.lock`（純 `rustls`、零 OpenSSL、無 shell），以及白名單 `.gcloudignore`。
 - **公開網址**：請勿公開 `*.run.app` 網址（未驗證的 `401` 仍計入每月 200 萬次免費額度），或關閉公開存取改用 `gcloud run services proxy`。
 - **別在 Console 改壞免費額度**：日後若從網頁檢視設定，請維持 `min-instances=0`、Request-based 計費（`--cpu-throttling`）與關閉 Container Scanning。
 

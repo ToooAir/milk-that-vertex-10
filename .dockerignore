@@ -5,12 +5,7 @@
 .env.*
 *.yaml
 *.yml
-__pycache__
-*.pyc
-*.pyo
-*.pyd
-.venv
-venv
+target
 README*.md
 LICENSE
 deploy.sh

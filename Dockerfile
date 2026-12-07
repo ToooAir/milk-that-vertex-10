@@ -1,15 +1,21 @@
-# Multi-arch manifest index digest for python:3.12-slim (linux/amd64 + linux/arm64)
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# Multi-arch manifest index digests (linux/amd64 + linux/arm64)
+FROM rust:1-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
+
+RUN apk add --no-cache musl-dev
 
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install --require-hashes --no-cache-dir -r requirements.txt \
-    && useradd --create-home --shell /usr/sbin/nologin appuser
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
 
-COPY main.py .
-USER appuser
+# Pass --target explicitly so +crt-static applies only to the final binary (not host proc-macros)
+RUN TARGET="$(rustc -vV | sed -n 's/^host: //p')" && \
+    RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "${TARGET}" && \
+    cp "target/${TARGET}/release/vertex-openai-proxy" /app/vertex-openai-proxy && \
+    file /app/vertex-openai-proxy || ls -lh /app/vertex-openai-proxy
 
-ENV PYTHONUNBUFFERED=1
-# Must use 'exec' so uvicorn becomes PID 1 and handles SIGTERM immediately on scale-down
-# (without exec, /bin/sh ignores SIGTERM and Cloud Run bills 10 extra seconds until SIGKILL)
-CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8080}"]
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+
+COPY --from=builder /app/vertex-openai-proxy /usr/local/bin/vertex-openai-proxy
+
+# Distroless nonroot user (UID 65532); Rust binary runs directly as PID 1 and handles SIGTERM immediately
+ENTRYPOINT ["/usr/local/bin/vertex-openai-proxy"]

@@ -1,7 +1,9 @@
 # Strict allowlist for Cloud Run source uploads ('gcloud run deploy --source .'):
-# Only upload the 3 files needed to build the container image so local .env files,
-# credentials, keys, and docs are never staged in gs://run-sources-*.
+# Only upload the files needed to build the container image so local .env files,
+# credentials, keys, target/, and docs are never staged in gs://run-sources-*.
 *
 !Dockerfile
-!main.py
-!requirements.txt
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
