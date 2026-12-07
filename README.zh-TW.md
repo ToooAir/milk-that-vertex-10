@@ -150,13 +150,13 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **1. 自架 Cloud Run Proxy**（`us-central1`） | TTFT **0.57 s** *（冷啟動 7.2 s）* · **125 tok/s** · 3.56 s | TTFT **0.57 s** · **188 tok/s** · 16.9 s | **156–164 tok/s** · 完整透傳思考串流 |
 | **2. 直連 OpenAI 相容**（`/endpoints/openapi`） | TTFT **0.61 s** · **130 tok/s** · 3.58 s | TTFT **0.57 s** · **208 tok/s** · 15.5 s | **149–153 tok/s** · 完整透傳思考串流 |
-| **3. 直連原生**（`:streamGenerateContent`） | TTFT **0.70 s** · **191 tok/s** · **2.72 s** | TTFT **0.89 s** · **237 tok/s** · **13.9 s** | **134–161 E2E tok/s** · **思考文字被剝除為空 chunk** |
+| **3. 直連原生**（`:streamGenerateContent`） | TTFT **0.70 s** · **191 tok/s** · **2.72 s** | TTFT **0.89 s** · **237 tok/s** · **13.9 s** | **134–161 E2E tok/s** · 可思考並回最終答案，但**思考文字被剝除（期間空白乾等）** |
 
 *數值為暖機平均 TTFT（首字延遲）、Gen TPS（純生成吞吐）與 Total E2E（端到端總耗時）。*
 
 - **Cloud Run Proxy 暖機後幾乎零額外延遲**：暖機 TTFT 與直連 OpenAI 幾乎打平（~0.57 s vs ~0.61 s），3K 長串流吞吐差距在 ~0–10% 內；真正代價僅是 `min-instances=0` 閒置後首次喚醒的**冷啟動約 +6 秒**。
 - **非思考純文字以原生端點最快**：雖首字略慢，但解碼吞吐穩定領先約 15–45%（~191–237 tok/s），適合自寫腳本且不依賴 OpenAI SDK 的情境。
-- **要開 DeepSeek Thinking 請務必走 OpenAI 相容端點（直連或 Proxy）**：實測原生 `:streamGenerateContent?alt=sse` 即使傳 `thinkingConfig.includeThoughts: true`，仍會把 DeepSeek 思考過程剝成空的 `{"content": {}}` SSE chunk 卻照常計費，且吞吐優勢消失。在 OpenAI 相容端點請用 `"thinking": {"type": "enabled"}`、`"reasoning_effort": "low"|"medium"|"high"` 或 `"chat_template_kwargs": {"thinking": true}`（`enable_thinking` 無效），預設強度建議 `max_tokens >= 8192` 以免思考吃滿上限。
+- **要開 DeepSeek Thinking 建議走 OpenAI 相容端點（直連或 Proxy）**：實測原生 `:streamGenerateContent?alt=sse` 傳 Gemini 的 `thinkingConfig` **確實能觸發思考並回傳最終答案**，但即使設了 `includeThoughts: true`，思考文字仍會被剝成空的 `{"content": {}}` SSE chunk——使用者在思考期間只能乾等空白畫面，token 照常計費且原生速度優勢消失。在 OpenAI 相容端點請用 `"thinking": {"type": "enabled"}`、`"reasoning_effort": "low"|"medium"|"high"` 或 `"chat_template_kwargs": {"thinking": true}`（`enable_thinking` 無效），預設強度建議 `max_tokens >= 8192` 以免思考吃滿上限。
 
 </details>
 

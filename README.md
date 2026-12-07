@@ -150,13 +150,13 @@ Tested on `deepseek-ai/deepseek-v4.1-flash-1017-maas` (`global`, `temperature=0.
 | :--- | :--- | :--- | :--- |
 | **1. Cloud Run Proxy** (`us-central1`) | TTFT **0.57 s** *(cold: 7.2 s)* · **125 tok/s** · 3.56 s | TTFT **0.57 s** · **188 tok/s** · 16.9 s | **156–164 tok/s** · Full `reasoning_content` streamed |
 | **2. Direct OpenAI** (`/endpoints/openapi`) | TTFT **0.61 s** · **130 tok/s** · 3.58 s | TTFT **0.57 s** · **208 tok/s** · 15.5 s | **149–153 tok/s** · Full `reasoning_content` streamed |
-| **3. Direct Native** (`:streamGenerateContent`) | TTFT **0.70 s** · **191 tok/s** · **2.72 s** | TTFT **0.89 s** · **237 tok/s** · **13.9 s** | **134–161 E2E tok/s** · **Thoughts stripped to empty chunks** |
+| **3. Direct Native** (`:streamGenerateContent`) | TTFT **0.70 s** · **191 tok/s** · **2.72 s** | TTFT **0.89 s** · **237 tok/s** · **13.9 s** | **134–161 E2E tok/s** · Runs & returns final answer, but **thoughts stripped (blank wait)** |
 
 *Metrics show warm mean TTFT, generation throughput (Gen TPS), and total E2E latency.*
 
 - **Cloud Run Proxy overhead is near-zero once warm**: Warm TTFT matches Direct OpenAI (~0.57 s vs ~0.61 s) with ~0–10% difference on sustained 3K-token streams. The only real penalty is scaling from `min-instances=0` (**~6 s cold start** on the first request after idle).
 - **Direct Native is fastest for non-thinking text**: ~15–45% higher decode throughput (~191–237 tok/s) despite slightly higher TTFT — useful if your app already speaks Gemini's REST format.
-- **Use `/endpoints/openapi` (Direct or Proxy) for DeepSeek Thinking**: On `:streamGenerateContent?alt=sse`, even with `thinkingConfig.includeThoughts: true`, Vertex strips DeepSeek's reasoning into empty `{"content": {}}` SSE chunks while still billing all thinking tokens (and losing its speed lead). On OpenAI-compatible endpoints, enable thinking with `"thinking": {"type": "enabled"}`, `"reasoning_effort": "low"|"medium"|"high"`, or `"chat_template_kwargs": {"thinking": true}` (`enable_thinking` is ignored), and set `max_tokens >= 8192` if using default effort.
+- **Prefer `/endpoints/openapi` (Direct or Proxy) for DeepSeek Thinking**: On `:streamGenerateContent?alt=sse`, Gemini's `thinkingConfig` *does* enable DeepSeek thinking and returns the final answer, but even with `includeThoughts: true` Vertex strips reasoning tokens into empty `{"content": {}}` SSE chunks — leaving users staring at a blank wait while still billing all thinking tokens (and losing Native's speed lead). On OpenAI-compatible endpoints, enable thinking with `"thinking": {"type": "enabled"}`, `"reasoning_effort": "low"|"medium"|"high"`, or `"chat_template_kwargs": {"thinking": true}` (`enable_thinking` is ignored), and set `max_tokens >= 8192` if using default effort.
 
 </details>
 
