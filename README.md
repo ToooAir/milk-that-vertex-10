@@ -226,6 +226,13 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 For more models, see the [official Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing). To use any other [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS model: click **Enable** once on its model card, verify its supported region (`global` vs regional), then call it directly or add it to the proxy via `./deploy.sh --project YOUR_GCP_PROJECT_ID --set-model glm-5.2=zai-org/glm-5.2-maas`.
 
+### Recommended Client Context Window & Max Output Tokens
+The OpenAI `GET /v1/models` response does not include token-limit metadata, so many clients (DeepSeek Harness `dsh`, Cline, Roo Code, OpenCode, etc.) ask you to enter **Context Window** and **Max Output** manually. All four default models natively support **1M (`1048576`) context** and **≥ 64K (`65536`) synchronous output**, but entering the full 1M window delays auto-compaction and inflates per-turn input costs:
+
+- **Balanced daily coding** *(recommended for `deepseek-v4.1-flash` / `gemini-3.8-flash`)*: Context **`131072`** · Max Output **`16384`**
+- **Budget-conscious** *(recommended for `gemini-4-hydrogen` / `gemini-4-neon`, or stretching $10 all month)*: Context **`65536`** · Max Output **`8192`**
+- **Tips**: Keep Max Output **≥ `8192`** when DeepSeek Thinking is enabled (reasoning tokens share `max_tokens`, and `4096` can truncate tool calls); keep Context at least **6–8× Max Output** so auto-compaction doesn't trigger prematurely.
+
 ---
 
 ## GCP Always Free Tier Breakdown (Proxy Infra = $0.00)

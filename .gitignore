@@ -14,6 +14,7 @@
 *credentials*.json
 *key*.json
 .proxy-api-key*
+*.local.md
 
 # OS
 .DS_Store

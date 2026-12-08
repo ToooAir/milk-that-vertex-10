@@ -226,6 +226,13 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 其餘模型定價見官方 [Partner Models Pricing](https://cloud.google.com/model-garden/partner-models/pricing)。要加入其他 [**Model Garden**](https://console.cloud.google.com/vertex-ai/model-garden) MaaS 模型：在模型卡片按一次 **Enable** 並確認支援區域（`global` 或特定區域），即可直接呼叫，或執行 `./deploy.sh --project 你的_GCP_PROJECT_ID --set-model glm-5.2=zai-org/glm-5.2-maas` 加入 Proxy 白名單。
 
+### 客戶端 Context Window 與 Max Output 建議值
+OpenAI 標準 `GET /v1/models` 不含長度 metadata，多數客戶端（DeepSeek Harness `dsh`、Cline、Roo Code、OpenCode 等）會要求手動填寫 **Context Window** 與 **Max Output**。四顆預設模型原生皆支援 **1M（`1048576`）上下文**與 **≥ 64K（`65536`）單次輸出**，但直接填滿 1M 會大幅延後自動壓縮、讓每輪工具呼叫重複送出超長歷史：
+
+- **日常平衡檔** *（推薦給 `deepseek-v4.1-flash`／`gemini-3.8-flash`）*：Context **`131072`** · Max Output **`16384`**
+- **省錢緊縮檔** *（推薦給 `gemini-4-hydrogen`／`gemini-4-neon`，或想把 $10 撐到月底）*：Context **`65536`** · Max Output **`8192`**
+- **避坑提醒**：開啟 DeepSeek Thinking 時輸出上限建議 **≥ `8192`**（思考與回覆／Tool Call 共用 `max_tokens`，設 `4096` 容易截斷重試）；且 Context 建議至少為 Max Output 的 **6～8 倍以上**，避免過早頻繁觸發自動 `/compact`。
+
 ---
 
 ## GCP Always Free 免費額度核對表（Proxy 基礎設施 = $0.00）

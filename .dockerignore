@@ -7,5 +7,6 @@
 *.yml
 target
 README*.md
+*.local.md
 LICENSE
 deploy.sh
