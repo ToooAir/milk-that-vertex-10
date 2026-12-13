@@ -214,11 +214,11 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 ## 預設模型與 $10 每月額度購買力
 
-*（直連 `AQ...` 與 Proxy 皆適用。價格與現役模型於 2026/12/06 核對；預估以輸入 : 輸出 ≈ 5 : 1 不含快取試算，命中 Context Cache 可再翻 2～3 倍以上。）*
+*（直連 `AQ...` 與 Proxy 皆適用。價格與帳單於 2026/12/13 核對；基準預估以輸入 : 輸出 ≈ 5 : 1 不含快取試算，搭配高快取命中率的 Coding Agent 可大幅放大額度——例如 DeepSeek Harness（`dsh`）在 `deepseek-v4.1-flash` 實測 ~96% 快取命中下，6,266 萬 tokens 僅花 $1.53，折合 $10 約 4.1 億 tokens。）*
 
 | Proxy 短名稱 | Vertex AI 模型 ID | Global 定價（In / Out 每 1M） | $10 大約可刷總量 | 建議定位 |
 | :--- | :--- | :--- | :--- | :--- |
-| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | **$0.30 / $1.20** *(快取 $0.006–$0.03)* | **約 2,200 萬** *(含快取 5,000 萬+)* | 日常高頻省錢王 |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | **$0.30 / $1.20** *(快取 $0.006)* | **約 2,200 萬** *(搭 `dsh` ~96% 快取約 4.1 億)* | 日常高頻省錢王 |
 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(快取 $0.075)* | **約 375 萬** *(含快取破千萬)* | 1M Context 高速 Agent 主力 |
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(快取 $0.15)* | **約 185 萬** *(含快取約 500 萬)* | 複雜重構與除錯 |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(優惠至 2026/12/31；之後 $1.50/$7.50)* | **約 750 萬** *(漲回後 375 萬)* | 年底半價優惠款 |

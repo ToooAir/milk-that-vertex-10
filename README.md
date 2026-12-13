@@ -214,11 +214,11 @@ curl -N "${PROXY_URL}/v1/chat/completions" \
 
 ## Models & $10 Monthly Credit Purchasing Power
 
-*(Applies to both direct `AQ...` and proxy. Verified 2026-12-06; estimates assume ~5:1 input-to-output without caching, and cache hits stretch $10 by 2–3x+.)*
+*(Applies to both direct `AQ...` and proxy. Verified 2026-12-13; base estimates assume ~5:1 input-to-output without caching. Real-world coding agents with high cache hits stretch $10 much further — e.g., billing on DeepSeek Harness (`dsh`) at ~96% cache hit ran 62.7M tokens for $1.53, or ~410M tokens per $10 on `deepseek-v4.1-flash`.)*
 
 | Proxy Alias | Vertex AI Model ID | Global Price (In / Out per 1M) | ~$10 Token Budget | Best Use Case |
 | :--- | :--- | :--- | :--- | :--- |
-| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | **$0.30 / $1.20** *(Cache: $0.006–$0.03)* | **~22M** *(50M+ w/ cache)* | Daily high-volume coding |
+| `deepseek-v4.1-flash` | `deepseek-ai/deepseek-v4.1-flash-1017-maas` | **$0.30 / $1.20** *(Cache: $0.006)* | **~22M** *(~410M w/ `dsh` ~96% cache)* | Daily high-volume coding |
 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | **$1.50 / $7.50** *(Cache: $0.075)* | **~3.75M** *(10M+ w/ cache)* | Fast 1M-context agent workhorse |
 | `gemini-4-neon` | `google/gemini-4-neon` | **$3.00 / $15.00** *(Cache: $0.15)* | **~1.85M** *(5M+ w/ cache)* | Complex refactors & debugging |
 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | **$0.75 / $3.75** *(promo until 2026-12-31; $1.50/$7.50 after)* | **~7.5M** *(~3.75M in 2027)* | Half-price promo window |
